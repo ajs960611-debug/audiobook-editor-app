@@ -1,7 +1,7 @@
 """작업 하나의 상태: 대본, 녹음, 선택, 결과."""
 import os, re, csv, json, time, shutil, hashlib, difflib, unicodedata
 import numpy as np
-from . import script as SC, audio, match, build, pause, check
+from . import script as SC, audio, match, build, pause, check, effects
 
 
 def base(n):
@@ -29,15 +29,17 @@ class Project:
         os.makedirs(os.path.join(work, "files"))
         self.book = self.pdf_name = self.ep = self.ep_by = None
         self.script, self.files = [], []
-        self.sfx, self.sfx_names = {}, {}
+        self.no_sfx()
         self.gaps, self.first = dict(build.DEFAULTS), False
         self.decide = {}                        # 확인할 곳마다 고른 것: keep(그대로) / fix(고치기)
         self.shorten, self.fade = True, True    # 문장 안의 긴 쉼 줄이기, 줄인 자리에 50ms 페이드
         self.prefs = os.path.join(work, "설정.json")
+        self.fx_on, self.folders = True, []     # 문맥에 맞는 효과음 넣기, 효과음을 찾을 폴더 (이 컴퓨터의 모든 프로젝트에 같이 쓴다)
         try:                                    # 다음에 켜도 고른 대로
             with open(self.prefs, encoding="utf-8") as f:
                 d = json.load(f)
                 self.narr_mono, self.cast_mono = d.get("narr_mono", True) is True, d.get("cast_mono", True) is True
+                self.fx_on, self.folders = d.get("fx_on", True) is True, [str(p) for p in d.get("folders", [])]
         except (OSError, ValueError, AttributeError):
             self.narr_mono = self.cast_mono = True
         self.reset()
@@ -158,7 +160,7 @@ class Project:
             book = self.keep_script(path, name, book)
         self.book, self.pdf_name = book, name
         self.script, self.ep, self.ep_by = [], None, None
-        self.sfx, self.sfx_names = {}, {}
+        self.no_sfx()
         self.reset()
         self.save()
         for f in self.files:
@@ -188,7 +190,7 @@ class Project:
             raise ValueError("대본 PDF를 먼저 올려 주세요.")
         ep = int(ep)
         self.script, self.ep, self.ep_by = SC.parse(self.book, ep), ep, by
-        self.sfx, self.sfx_names = {}, {}
+        self.no_sfx()
         self.reset()
         for f in self.files:
             f["match"] = None
@@ -241,18 +243,118 @@ class Project:
         self.reset()
         self.find_ep()
 
+    # ---- 효과음
+    def no_sfx(self):
+        self.sfx, self.sfx_names, self.body = {}, {}, {}        # 넣은 소리, 이름, 잔향을 뺀 길이
+        self.fx, self.blank = {}, set()         # 문맥으로 고른 것 {문장: dict(kind, why, list, pick)}, 비워 두기로 한 곳
+
     def add_sfx(self, sid, path, name):
         audio.to_pcm(path, path + ".pcm")
         self.sfx[sid], self.sfx_names[sid] = path + ".pcm", name
+        self.body[sid] = effects.body(np.asarray(audio.open_pcm(path + ".pcm"), np.float32) / 2147483648)
+        self.fx.get(sid, {}).update(pick=None)
+        self.blank.discard(sid)
         self.result = None
+
+    def drop_sfx(self, sid):
+        for d in (self.sfx, self.sfx_names, self.body):
+            d.pop(sid, None)
+        self.fx.get(sid, {}).update(pick=None)
+        self.blank.add(sid)
+
+    def speech(self):
+        """말소리 크기(dB). 효과음 크기를 여기에 맞춘다."""
+        v = [f for f in self.files if SC.NARR in f["spk"] and not f["quiet"]] or [f for f in self.files if not f["quiet"]]
+        q = [float(np.percentile(f["env"][f["env"] > f["env"].max() - 35], 75)) for f in v]
+        return float(np.median(q)) if q else -20.
+
+    def cut_fx(self, sid, n):
+        f = self.fx[sid]
+        _, _, _, _, _, length, many = effects.KINDS[f["kind"] or "swing"]
+        y = effects.cut(f["list"][n], length, many, self.speech() + effects.LOUD.get(f["kind"], effects.LOUD[None]))
+        if y is None:
+            raise ValueError("소리가 없는 파일입니다. 다른 것을 골라 주세요.")
+        return y
+
+    def use_fx(self, sid, n):
+        """후보 가운데 n번째 소리를 넣는다."""
+        y, p = self.cut_fx(sid, n), self.fx[sid]["list"][n]
+        out = os.path.join(self.work, "files", f"고른효과음{sid}_{n}_{time.time_ns()}.pcm")
+        (np.clip(y, -1, 1) * 2147483000).astype(np.int32).tofile(out)
+        self.sfx[sid], self.sfx_names[sid], self.body[sid] = out, os.path.basename(p), effects.body(y)
+        self.fx[sid]["pick"] = n
+        self.blank.discard(sid)
+        self.result = None
+
+    def names(self, fresh=False, progress=lambda n: None):
+        gone = [p for p in self.folders if not os.path.isdir(p)]
+        if gone:
+            raise ValueError(f"효과음 폴더를 찾을 수 없습니다. 디스크가 연결됐는지 확인해 주세요: {', '.join(gone)}")
+        return effects.names(self.folders, os.path.join(self.work, "효과음목록.txt"), fresh, progress)
+
+    def fill(self, progress=lambda f, m: None, fresh=False, again=False):
+        """효과음과 장면 전환 자리마다 문맥에 맞는 소리를 찾아 넣는다. 직접 올렸거나 비운 곳은 그대로 둔다."""
+        todo = [i for i, u in enumerate(self.script) if u["kind"] in ("sfx", "scene")]
+        if not self.fx_on or not self.folders or not todo:
+            return
+        progress(0, "효과음 폴더를 읽는 중")
+        names = self.names(fresh, lambda n: progress(0, f"효과음 폴더를 읽는 중: {n:,}개"))
+        found, used = {}, set()
+        for k, i in enumerate(todo):
+            progress(k / len(todo), f"어울리는 효과음을 고르는 중: {self.script[i]['t']}")
+            sid = self.script[i]["id"]
+            mine = sid in self.sfx and self.fx.get(sid, {}).get("pick") is None
+            if not again and self.fx.get(sid, {}).get("pick") is not None:
+                used.add(self.fx[sid]["list"][self.fx[sid]["pick"]])
+                continue
+            kind, why = effects.guess(self.script, i)
+            if kind and kind not in found:
+                found[kind] = effects.find(names, kind)
+            self.fx[sid] = dict(kind=kind, why=why, list=list(found.get(kind, [])), pick=None)
+            if mine or sid in self.blank or not kind:
+                continue
+            n = effects.best(self.fx[sid]["list"], kind, used)
+            if n is not None:
+                self.use_fx(sid, n)
+                used.add(self.fx[sid]["list"][n])
+        self.result = None
+
+    def look(self, sid, text):
+        """이름으로 직접 찾기. 쓰고 있는 소리는 목록에 남긴다."""
+        f = self.fx.setdefault(sid, dict(kind=None, why="", list=[], pick=None))
+        got = effects.search(self.names(), text)
+        if not got:
+            raise ValueError(f"이름에 ‘{text}’이(가) 들어간 소리를 찾지 못했습니다. 영어 이름이 많으니 sword, wind처럼 찾아 보세요.")
+        keep = [f["list"][f["pick"]]] if f["pick"] is not None else []
+        f["list"], f["pick"] = keep + [p for p in got if p not in keep], 0 if keep else None
+
+    def set_fx(self, on=None, folders=None):
+        if folders is not None:
+            folders = list(dict.fromkeys(os.path.abspath(os.path.expanduser(p.strip())) for p in folders if p.strip()))
+            for p in folders:
+                if not os.path.isdir(p):
+                    raise ValueError(f"폴더가 없습니다: {p}")
+            self.folders = folders
+        if on is not None:
+            self.fx_on = bool(on)
+        if not self.fx_on or not self.folders:  # 끄면 고른 것만 빼고, 직접 올린 것은 둔다
+            for sid in [s for s, f in self.fx.items() if f["pick"] is not None]:
+                self.drop_sfx(sid)
+                self.blank.discard(sid)
+            self.fx = {}
+        self.result = None
+        self.save_prefs()
+
+    def save_prefs(self):                       # 새 프로젝트의 처음 값
+        with open(self.prefs, "w", encoding="utf-8") as f:
+            json.dump(dict(narr_mono=self.narr_mono, cast_mono=self.cast_mono, fx_on=self.fx_on, folders=self.folders), f, ensure_ascii=False)
 
     def set_mono(self, narr=None, cast=None):
         """나레이션과 캐릭터 트랙을 모노로 뽑을지. 마스터와 효과음은 늘 스테레오다."""
         self.narr_mono = self.narr_mono if narr is None else bool(narr)
         self.cast_mono = self.cast_mono if cast is None else bool(cast)
         self.result = None
-        with open(self.prefs, "w", encoding="utf-8") as f:
-            json.dump(dict(narr_mono=self.narr_mono, cast_mono=self.cast_mono), f)    # 새 프로젝트의 처음 값
+        self.save_prefs()
         self.save()
 
     def set_speaker(self, sid, spk):
@@ -436,7 +538,7 @@ class Project:
             if k not in seen:
                 seen[k] = (audio.open_pcm(self.files[k]["pcm"]), self.files[k]["env"]) if isinstance(k, int) else (audio.open_pcm(k), None)
             return seen[k]
-        _, _, rows, marks = build.render(self.script, clips, self.gaps, self.sfx, get, dry=True)
+        _, _, rows, marks = build.render(self.script, clips, self.gaps, self.sfx, get, dry=True, body=self.body)
         return rows, marks
 
     def issues(self, plan=None):
@@ -486,7 +588,7 @@ class Project:
         out = {base(SC.NARR): {SC.NARR}}
         for s in self.speakers():
             out.setdefault(base(s), set()).add(s)
-        return list(out.items()) + [("효과음", {"효과음"})]
+        return list(out.items())
 
     def render(self, wav=False, fmt="wav", progress=lambda f, m: None):
         cache = {}
@@ -502,7 +604,7 @@ class Project:
         short = [p for p in self.pauses(clips) if p["on"]]
         for p in short:
             clips[p["u"]][p["n"]].setdefault("cuts", []).append(p["cut"])
-        place, n, rows, marks = build.render(self.script, clips, self.gaps, self.sfx, get, .05 if self.fade else 0)
+        place, n, rows, marks = build.render(self.script, clips, self.gaps, self.sfx, get, .05 if self.fade else 0, body=self.body)
         fmt = "mp3" if fmt == "mp3" else "wav"
         self.last = (wav, fmt)
         folder = f"{self.ep}화"
@@ -537,15 +639,21 @@ class Project:
             c = re.sub(r"[^0-9A-Za-z가-힣&]+", "_", k).strip("_") or "화자모름"
             acts = list(dict.fromkeys(a for s in w for a in who.get(s, [])))
             f = os.path.join(d, f"{self.ep}화_{'&'.join(acts)}_{c}.{fmt}") if acts else out(c, fmt)
-            mono = self.narr_mono if SC.NARR in w else self.cast_mono and k != "효과음"
+            mono = self.narr_mono if SC.NARR in w else self.cast_mono
             audio.save(f, build.mix(place, n, w, gain), mono=mono)
             if mono:
                 monos.append(os.path.basename(f))
             made.append(os.path.basename(f))
-        f = out("효과음구간", fmt)               # 효과음 넣을 자리에만 사인파. 마스터에는 넣지 않는다
-        audio.save(f, build.tone(marks, n), mono=True)
+        f = out("효과음구간", fmt)               # 고른 효과음, 소리가 없는 자리에는 사인파. 사인파는 마스터에 넣지 않는다
+        empty, sound = [m for m in marks if not m["sound"]], any(m["sound"] for m in marks)
+        y = build.tone(empty, n)
+        if sound:
+            y += build.mix(place, n, {"효과음"}, gain)
+        audio.save(f, y, mono=not sound)
+        del y
         made.append(os.path.basename(f))
-        monos.append(os.path.basename(f))
+        if not sound:
+            monos.append(os.path.basename(f))
         redo = [i for i in self.issues((rows, marks)) if i["do"] == "fix" and i["kind"] != "중복"]
         if redo:
             names.append(out("재녹음목록", "txt"))
@@ -559,15 +667,15 @@ class Project:
         by.update({r["id"]: r for r in rows})
         with open(names[-1], "w", encoding="utf-8-sig", newline="") as f:
             w = csv.writer(f)
-            w.writerow(["시작", "끝", "앞 간격(초)", "간격 유형", "화자", "대본", "쪽", "상태"])
+            w.writerow(["시작", "끝", "앞 간격(초)", "간격 유형", "화자", "대본", "쪽", "상태", "효과음 파일"])
             for r in self.rows():
                 p = by.get(r["id"])
                 tm = lambda t: "%d:%05.2f" % (t // 60, t % 60)
                 label = build.GAPS[p["type"]][1] if p and p["type"] in build.GAPS else (p or {}).get("type") or ""
                 w.writerow([tm(p["s"]) if p else "", tm(p["e"]) if p else "",
                             "" if not p or p["gap"] is None else round(p["gap"], 2), label,
-                            r["spk"], r["t"], r["page"], r["status"]])
-        self.result = dict(mono=monos, marks=len(marks), redo=len(redo), short=len(short), files=[os.path.basename(f) for f in names], tracks=made, folder=folder,
+                            r["spk"], r["t"], r["page"], r["status"], r["sfx"] or ""])
+        self.result = dict(mono=monos, marks=len(marks), tones=len(empty), redo=len(redo), short=len(short), files=[os.path.basename(f) for f in names], tracks=made, folder=folder,
                            dur=n / audio.SR, placed=rows)
         return self.result
 
@@ -587,10 +695,15 @@ class Project:
             elif len(ts) > 1 and not st:
                 st = f"중복 {len(ts)}번"
             out.append(dict(id=u["id"], kind=u["kind"], spk=u["spk"], t=u["t"], page=u["page"], status=st, pick=c,
-                            sfx=self.sfx_names.get(u["id"]),
+                            sfx=self.sfx_names.get(u["id"]), fx=self.fx_row(u["id"]),
                             parts=[dict(file=p["file"], s=p["s"], e=p["e"]) for p in parts],
                             takes=[dict(file=t["file"], s=t["s"], e=t["e"], cov=min(1, t["cov"]), text=t["text"]) for t in ts]))
         return out
+
+    def fx_row(self, sid):
+        f = self.fx.get(sid)
+        return f and dict(name=effects.KINDS[f["kind"]][0] if f["kind"] else "", why=f["why"], pick=f["pick"],
+                          list=[os.path.basename(p) for p in f["list"]])
 
     def state(self):
         n = {}
@@ -604,7 +717,7 @@ class Project:
         return dict(name=self.name, title=self.title, cast=self.cast, fresh=fresh, changes=self.changes(),
                     versions=[dict(name=v["name"], at=v["at"]) for v in self.versions], pdf=self.pdf_name, ver=os.environ.get("ABE_BUILD", ""), ep=self.ep, ep_by=self.ep_by,
                     range=[self.book.first[0], self.book.last[0]] if self.book else None, speakers=n, first=self.first, narr_mono=self.narr_mono, cast_mono=self.cast_mono, shorten=self.shorten, fade=self.fade,
-                    issues=self.issues(plan), marks=plan[1],
+                    issues=self.issues(plan), marks=plan[1], fx_on=self.fx_on, folders=self.folders,
                     pauses=[{k: v for k, v in p.items() if k != "cut"} for p in self.pauses(self.clips())] if self.analyzed else [], analyzed=self.analyzed,
                     files=[dict(name=f["name"], dur=f["dur"], spk=f["spk"], quiet=f["quiet"], by=f["by"], match=f["match"],
                                 ep=SC.episode_in_name(f["name"], self.book) if self.book else None) for f in self.files],

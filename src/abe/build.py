@@ -2,7 +2,8 @@
 import numpy as np
 from .audio import SR, FR
 
-# 완성본 3개 화(121·138·142화)에서 잰 중앙값(초). 장면 전환은 * * *가 있는 완성본 7개 화에서 쟀다 (2.30~4.35초)
+# 완성본 3개 화(121·138·142화)에서 잰 중앙값(초). 장면 전환은 * * *가 있는 완성본 7개 화에서 쟀다 (2.30~4.35초).
+# 효과음 앞뒤는 완성본 20여 개 화의 효과음 82곳에서 쟀다
 GAPS = dict(
     narr_sent=(0.85, "나레이션 안에서 문장 사이"),
     narr_narr=(1.07, "나레이션 문단 → 문단"),
@@ -13,7 +14,9 @@ GAPS = dict(
     pause=(0.50, "문장 안의 쉼 (이보다 길면 줄임)"),
     dots=(0.70, "문장 안의 “……” 쉼 (이보다 길면 줄임)"),
     silent=(1.04, "“……” 무음 대사 자리"),
-    sfx=(2.35, "효과음 자리"),
+    sfx=(2.35, "효과음 자리 (소리를 넣지 않은 곳)"),
+    fx_lead=(0.87, "말 → 효과음"),
+    fx_tail=(0.90, "효과음 → 말"),
     title=(5.57, "화 제목 → 본문"),
     scene=(3.45, "장면 전환 (* * *)"),
     head=(3.88, "맨 앞 무음"),
@@ -71,9 +74,21 @@ def _cut(x, env, s, e, tight_s, tight_e, cuts=(), fade=.05, dry=False):
     return y, int(s * SR) - i0, i1 - int(e * SR)
 
 
-def _slots(items, gap, g, sfx, get_audio, dry):
+def _slots(items, gap, g, sfx, get_audio, dry, body={}):
     """효과음과 장면 전환 자리를 간격 안에 나눠 놓는다. returns 간격, [(문장, 시작 초, 길이 초, 소리)]"""
     fx = {m["id"]: get_audio(sfx[m["id"]])[0] for m in items if m["id"] in sfx}
+    if fx:                                      # 소리를 넣은 곳: 앞뒤 간격은 정해진 만큼, 긴 잔향은 다음 말 밑으로
+        lead, tail = g["fx_lead"], g["fx_tail"]
+        long = [body.get(m["id"], len(fx[m["id"]]) / SR) if m["id"] in fx else
+                max(.5, g["sfx" if m["kind"] == "sfx" else "scene"] - lead - tail) for m in items]
+        need = lead + sum(long) + .3 * (len(items) - 1) + tail
+        gap = max(need, g["scene"]) if any(m["kind"] == "scene" for m in items) else need
+        at, out = lead + (gap - need) / 2, []
+        for m, n in zip(items, long):
+            y = fx.get(m["id"])
+            out.append((m, at, n if y is None else len(y) / SR, y if y is None or dry else np.asarray(y, np.float32) / 2147483648))
+            at += n + .3
+        return gap, out
     used = sum(len(x) for x in fx.values()) / SR
     empty, pad = len(items) - len(fx), .3 * (len(items) + 1)
     gap = max(gap, used + .5 * empty + pad)
@@ -101,9 +116,9 @@ def tone(marks, n, hz=1000., level=.1):
     return out
 
 
-def render(script, clips, gaps, sfx, get_audio, fade=.05, dry=False):
+def render(script, clips, gaps, sfx, get_audio, fade=.05, dry=False, body={}):
     """
-    clips: {문장id: [dict(file,s,e,tight_s,tight_e,cuts)]}, sfx: {문장id: 파일}
+    clips: {문장id: [dict(file,s,e,tight_s,tight_e,cuts)]}, sfx: {문장id: 파일}, body: {문장id: 잔향을 뺀 길이 초}
     returns 배치된 소리 [(시작 샘플, 소리, 화자)], 전체 샘플 수, 줄별 배치표, 효과음 자리 [dict(id,kind,s,e)]
     dry=True면 소리는 읽지 않고 시간만 셈한다
     """
@@ -115,9 +130,10 @@ def render(script, clips, gaps, sfx, get_audio, fade=.05, dry=False):
     def put(slots):
         for m, at, n, y in slots:
             s, e = t / SR + at, t / SR + at + n
-            marks.append(dict(id=m["id"], kind=m["kind"], s=s, e=e))
-            if y is not None:
-                place.append((int(s * SR), y, "효과음"))
+            marks.append(dict(id=m["id"], kind=m["kind"], s=s, e=e, sound=m["id"] in sfx))
+            if m["id"] in sfx:
+                if y is not None:
+                    place.append((int(s * SR), y, "효과음"))
                 rows.append(dict(id=m["id"], s=s, e=e, gap=None, type="효과음"))
     for u in script:
         if not clips.get(u["id"]):
@@ -132,7 +148,7 @@ def render(script, clips, gaps, sfx, get_audio, fade=.05, dry=False):
             if items:
                 if len({m["kind"] for m in items}) > 1:     # 장면이 바뀌는 곳에 효과음도 있으면 둘 다 들어갈 만큼
                     gap = max(gap, g["scene"]) + g["sfx"]
-                gap, slots = _slots(items, gap, g, sfx, get_audio, dry)
+                gap, slots = _slots(items, gap, g, sfx, get_audio, dry, body)
                 put(slots)
             t += int(round(gap * SR))
         else:
@@ -149,7 +165,7 @@ def render(script, clips, gaps, sfx, get_audio, fade=.05, dry=False):
         prev, between = u, []
     last = [m for m in between if m["kind"] == "sfx"] if prev is not None else []
     if last:                                    # 마지막 대사 뒤의 효과음
-        gap, slots = _slots(last, g["sfx"], g, sfx, get_audio, dry)
+        gap, slots = _slots(last, g["sfx"], g, sfx, get_audio, dry, body)
         put(slots)
         t += int(gap * SR)
     return place, t + int(g["tail"] * SR), rows, marks

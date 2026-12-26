@@ -48,6 +48,18 @@ def open_folder(p):
             raise ValueError("폴더를 직접 열어 주세요: " + p)
 
 
+def ask_folder():
+    """폴더 고르는 창을 띄운다. 취소하면 빈 문자열"""
+    if sys.platform == "darwin":
+        cmd = ["osascript", "-e", 'POSIX path of (choose folder with prompt "효과음이 들어 있는 폴더를 골라 주세요")']
+    elif sys.platform == "win32":
+        cmd = ["powershell", "-NoProfile", "-STA", "-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8;Add-Type -A System.Windows.Forms;"
+               "$d=New-Object Windows.Forms.FolderBrowserDialog;if($d.ShowDialog() -eq 'OK'){$d.SelectedPath}"]
+    else:
+        raise ValueError("폴더 주소를 직접 적어 주세요.")
+    return subprocess.run(cmd, capture_output=True).stdout.decode("utf-8", "replace").strip()
+
+
 def safe(name):
     return re.sub(r"\s+", " ", re.sub(r'[/\\:*?"<>|\x00-\x1f]+', " ", unicodedata.normalize("NFC", name))).strip(" .")[:60]
 
@@ -218,9 +230,13 @@ class H(BaseHTTPRequestHandler):
                 return self.send(JOB)
             if not P:
                 raise ValueError("프로젝트를 먼저 열어 주세요.")
-            if u.path in ("/clip", "/pause"):
-                if u.path == "/pause":
-                    x = (P.listen_pause(q["key"]) * 2147483000.).astype(np.int32)
+            if u.path in ("/clip", "/pause", "/effect", "/sfx"):
+                if u.path == "/sfx":                # 넣어 둔 효과음
+                    x = audio.open_pcm(P.sfx[int(q["id"])])
+                    a, b = 0, min(len(x), 30 * audio.SR)
+                elif u.path in ("/pause", "/effect"):
+                    x = P.listen_pause(q["key"]) if u.path == "/pause" else P.cut_fx(int(q["id"]), int(q["n"]))
+                    x = (x * 2147483000.).astype(np.int32)
                     a, b = 0, len(x)
                 else:
                     x = audio.open_pcm(P.files[int(q["file"])]["pcm"])
@@ -282,6 +298,8 @@ class H(BaseHTTPRequestHandler):
                     path = None
                 return self.send(state())
             d = json.loads(self.rfile.read(n) or b"{}")
+            if u.path == "/folder":             # 폴더 고르는 창. 고르는 동안 다른 요청을 막지 않는다
+                return self.send(dict(path=ask_folder()))
             with LOCK:
                 self.idle()
                 if u.path == "/project":
@@ -292,7 +310,22 @@ class H(BaseHTTPRequestHandler):
                 if u.path == "/analyze":
                     if not P.files:
                         raise ValueError("녹음 파일을 올려 주세요.")
-                    start(P.analyze, "준비 중")
+
+                    def go(pr):
+                        P.analyze(pr)
+                        try:
+                            P.fill(pr)
+                        except (OSError, ValueError, RuntimeError) as e:   # 효과음을 못 찾아도 분석은 살린다
+                            P.warn.append(f"효과음을 넣지 못했습니다. {e}")
+                    start(go, "준비 중")
+                elif u.path == "/effects":
+                    if d.get("find"):
+                        P.look(int(d["id"]), str(d["find"]))
+                    else:
+                        if "on" in d or "folders" in d:
+                            P.set_fx(d.get("on"), d.get("folders"))
+                        if P.fx_on and P.folders and P.script:
+                            start(lambda pr: P.fill(pr, "folders" in d or bool(d.get("fresh")), bool(d.get("again"))), "효과음을 고르는 중")
                 elif u.path == "/match":
                     start(P.match, "캐릭터를 찾는 중")
                 elif u.path == "/render":
@@ -370,8 +403,9 @@ class H(BaseHTTPRequestHandler):
         if "keep" in d:
             P.keep[int(d["keep"])] = bool(d["on"])
         if "nosfx" in d:
-            P.sfx.pop(int(d["nosfx"]), None)
-            P.sfx_names.pop(int(d["nosfx"]), None)
+            P.drop_sfx(int(d["nosfx"]))
+        if "fx" in d:
+            P.use_fx(int(d["fx"]), int(d["n"]))
         P.result = None
         P.save()
 
