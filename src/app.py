@@ -358,6 +358,9 @@ class H(BaseHTTPRequestHandler):
         for k in ("shorten", "fade"):
             if k in d:
                 setattr(P, k, bool(d[k]))
+        if "decide" in d:                       # {열쇠: keep/fix}. 고른 것만 적고 만든 결과는 그대로 둔다
+            P.decide.update({str(k): v for k, v in d["decide"].items() if v in ("keep", "fix")})
+            return
         if "pause" in d:
             (P.uncut.discard if d["on"] else P.uncut.add)(str(d["pause"]))
         if "narr_mono" in d or "cast_mono" in d:

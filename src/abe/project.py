@@ -1,7 +1,7 @@
 """작업 하나의 상태: 대본, 녹음, 선택, 결과."""
 import os, re, csv, json, time, shutil, hashlib, difflib, unicodedata
 import numpy as np
-from . import script as SC, audio, match, build, pause
+from . import script as SC, audio, match, build, pause, check
 
 
 def base(n):
@@ -31,6 +31,7 @@ class Project:
         self.script, self.files = [], []
         self.sfx, self.sfx_names = {}, {}
         self.gaps, self.first = dict(build.DEFAULTS), False
+        self.decide = {}                        # 확인할 곳마다 고른 것: keep(그대로) / fix(고치기)
         self.shorten, self.fade = True, True    # 문장 안의 긴 쉼 줄이기, 줄인 자리에 50ms 페이드
         self.prefs = os.path.join(work, "설정.json")
         try:                                    # 다음에 켜도 고른 대로
@@ -49,7 +50,10 @@ class Project:
             d = json.load(f)
         self.name, self.title = d["name"], d.get("title", "")
         self.versions, self.cast = d.get("versions", []), d.get("cast", {})
-        self.gaps.update({k: float(v) for k, v in d.get("gaps", {}).items() if k in self.gaps})
+        old = d.get("gaps", {})
+        if d.get("gapver", 1) < 2 and old.get("scene") == 2:    # 재기 전의 임시 값이 저장된 것
+            old.pop("scene")
+        self.gaps.update({k: float(v) for k, v in old.items() if k in self.gaps})
         self.first, self.narr_mono = d.get("first") is True, d.get("narr_mono", self.narr_mono) is True
         self.cast_mono = d.get("cast_mono", self.cast_mono) is True
         self.shorten, self.fade = d.get("shorten", True) is True, d.get("fade", True) is True
@@ -62,7 +66,7 @@ class Project:
         if not self.home:
             return
         p = os.path.join(self.home, "project.json")
-        d = dict(name=self.name, title=self.title, versions=self.versions, cast=self.cast, gaps=self.gaps,
+        d = dict(name=self.name, title=self.title, versions=self.versions, cast=self.cast, gaps=self.gaps, gapver=2,
                  first=self.first, narr_mono=self.narr_mono, cast_mono=self.cast_mono, shorten=self.shorten, fade=self.fade, opened=time.time(),
                  range=[self.book.first[0], self.book.last[0]] if self.book else None)
         with open(p + ".tmp", "w", encoding="utf-8") as f:
@@ -142,6 +146,7 @@ class Project:
     def reset(self):
         self.takes, self.extras, self.warn, self.chosen, self.keep = {}, [], [], {}, {}
         self.analyzed, self.result = False, None
+        self.wrong = {}                         # {(문장, 테이크 번호): 다르게 읽은 곳들}
         self.recs, self.uncut = {}, set()       # 들은 내용, 줄이지 않기로 한 쉼
 
     # ---- 입력
@@ -178,6 +183,7 @@ class Project:
             self.reset()
 
     def set_ep(self, ep, by="user", keep=False):
+        self.decide = self.decide if keep else {}
         if not self.book:
             raise ValueError("대본 PDF를 먼저 올려 주세요.")
         ep = int(ep)
@@ -313,6 +319,12 @@ class Project:
                 low = True
                 self.warn.append(f"‘{f['name']}’은 지정한 인물({', '.join(f['spk'])})의 대본과 {r['rate']:.0%}만 맞습니다. "
                                  "인물 지정이나 화 번호를 확인하세요.")
+        T = {u["id"]: u for u in self.script}
+        items = [((sid, k), T[sid]["t"], t["text"], audio.open_pcm(self.files[t["file"]]["pcm"]), t["s"], t["e"])
+                 for sid, ts in self.takes.items() for k, t in enumerate(ts)
+                 if T[sid]["kind"] != "title" and t["cov"] >= .7 and not t.get("guess") and match.norm(t["text"])]
+        self.wrong = check.misread(items, {base(s) for s in self.speakers()} | set(self.cast),
+                                   lambda f: progress(.96 + .04 * f, "대본과 다르게 읽은 곳을 다시 듣는 중"))
         if low:
             self.hint(heard)
         n = sum(x["kind"].startswith("글자로") and not x["keep"] for x in self.extras)
@@ -345,7 +357,8 @@ class Project:
         for fi, g in got.items():
             f, n = self.files[fi], max(1, len(res[fi]["heard"]))
             hit = [s for s in tot if s != "?" and g.get(s, 0) >= .5 * best[s] > 0
-                   and (g[s] >= .3 * tot[s] or (g[s] >= .15 * n and g[s] >= 6))]
+                   and (g[s] >= .3 * tot[s] or (g[s] >= .15 * n and g[s] >= 6))] \
+                or [s for s in tot if s != "?" and g.get(s, 0) >= max(6, .6 * n)]     # 몇 문장만 다시 녹음한 파일
             if hit:
                 f["spk"] = hit
             else:                               # 들어서 못 찾으면 파일 이름을 따른다
@@ -409,6 +422,64 @@ class Project:
         return build._cut(audio.open_pcm(f["pcm"]), f["env"], c["s"], c["e"], c.get("tight_s"), c.get("tight_e"),
                           cuts, .05 if self.fade else 0)[0]
 
+    def plan(self):
+        """소리를 읽지 않고 최종 오디오의 시간만 셈한다. returns 줄별 배치표, 효과음 자리"""
+        clips = self.clips()
+        if not clips:
+            return [], []
+        for p in self.pauses(clips):
+            if p["on"]:
+                clips[p["u"]][p["n"]].setdefault("cuts", []).append(p["cut"])
+        seen = {}
+
+        def get(k):
+            if k not in seen:
+                seen[k] = (audio.open_pcm(self.files[k]["pcm"]), self.files[k]["env"]) if isinstance(k, int) else (audio.open_pcm(k), None)
+            return seen[k]
+        _, _, rows, marks = build.render(self.script, clips, self.gaps, self.sfx, get, dry=True)
+        return rows, marks
+
+    def issues(self, plan=None):
+        """만들기 전에 물어볼 곳: 누락, 중복, 오독. t = 최종 오디오에서의 초"""
+        if not self.analyzed:
+            return []
+        rows = {r["id"]: r for r in (plan or self.plan())[0]}
+        out, end = [], max((r["e"] for r in rows.values()), default=0)
+        after, nxt = {}, end                    # 빠진 문장은 다음 문장이 시작하는 자리로 알려 준다
+        for u in reversed(self.script):
+            nxt = rows[u["id"]]["s"] if u["id"] in rows else nxt
+            after[u["id"]] = nxt
+
+        def add(kind, u, key, **k):
+            key = f"{kind}:{u['id']}:{key}"
+            out.append(dict(dict(key=key, kind=kind, u=u["id"], spk=u["spk"], text=u["t"], a=0, b=0, heard="", note="",
+                                 t=after[u["id"]], do=self.decide.get(key)), **k))
+        T = {u["id"]: u for u in self.script}
+        for u in self.script:
+            if u["kind"] not in ("narr", "dlg", "title"):
+                continue
+            ts = self.takes.get(u["id"], [])
+            parts, note, c = self.picked(u["id"])
+            if not ts:
+                add("누락", u, "없음", a=0, b=len(u["t"]), note="녹음에서 이 문장을 찾지 못했습니다.")
+                continue
+            if note == "일부만 들림":
+                add("누락", u, "일부", heard=parts[0]["text"], note="문장의 일부만 녹음되어 있습니다.", **{k: parts[0][k] for k in ("file", "s", "e")})
+            if len(ts) > 1:
+                add("중복", u, len(ts), note=f"같은 문장을 {len(ts)}번 읽었습니다.")
+            for m in self.wrong.get((u["id"], c), []) if c is not None and c >= 0 else []:
+                p = parts[0]
+                lost = m["b"] - m["a"] >= 4 and len(match.norm(m["heard"])) <= 1
+                at = rows[u["id"]]["s"] + (rows[u["id"]]["e"] - rows[u["id"]]["s"]) * m["a"] / max(1, len(u["t"])) if u["id"] in rows else after[u["id"]]
+                add("누락" if lost else "오독", u, f"{m['a']}:{m['heard']}", a=m["a"], b=m["b"], heard=m["heard"], t=at,
+                    file=p["file"], s=p["s"], e=p["e"])
+        for x in self.extras:
+            if x["u"] in T and x["like"] is not None and not x["keep"]:
+                u = T[x["u"]]
+                add("중복", u, f"{x['file']}:{x['s']:.1f}", heard=x["text"], extra=x["id"], file=x["file"], s=x["s"], e=x["e"],
+                    note="말하다 다시 시작한 부분이라 뺐습니다.")
+        return sorted(out, key=lambda i: i["t"])
+
     # ---- 결과
     def tracks(self):
         """[(캐릭터, {대본 표기들})] 나레이션, 등장 순. '노인(20대)'는 '노인' 트랙에 넣는다."""
@@ -431,14 +502,14 @@ class Project:
         short = [p for p in self.pauses(clips) if p["on"]]
         for p in short:
             clips[p["u"]][p["n"]].setdefault("cuts", []).append(p["cut"])
-        place, n, rows = build.render(self.script, clips, self.gaps, self.sfx, get, .05 if self.fade else 0)
+        place, n, rows, marks = build.render(self.script, clips, self.gaps, self.sfx, get, .05 if self.fade else 0)
         fmt = "mp3" if fmt == "mp3" else "wav"
         self.last = (wav, fmt)
         folder = f"{self.ep}화"
         d = os.path.join(self.out, folder)
         os.makedirs(d, exist_ok=True)
         for f in os.listdir(d):                 # 이전에 만든 같은 화의 결과만 지운다
-            if re.fullmatch(rf"({self.ep}화_.*|.*_{self.ep}화)\.(wav|mp3|csv)", unicodedata.normalize("NFC", f)):
+            if re.fullmatch(rf"({self.ep}화_.*|.*_{self.ep}화)\.(wav|mp3|csv|txt)", unicodedata.normalize("NFC", f)):
                 os.remove(os.path.join(d, f))
         progress(.05, "마스터 만드는 중")
         y = build.mix(place, n)
@@ -471,8 +542,21 @@ class Project:
             if mono:
                 monos.append(os.path.basename(f))
             made.append(os.path.basename(f))
+        f = out("효과음구간", fmt)               # 효과음 넣을 자리에만 사인파. 마스터에는 넣지 않는다
+        audio.save(f, build.tone(marks, n), mono=True)
+        made.append(os.path.basename(f))
+        monos.append(os.path.basename(f))
+        redo = [i for i in self.issues((rows, marks)) if i["do"] == "fix" and i["kind"] != "중복"]
+        if redo:
+            names.append(out("재녹음목록", "txt"))
+            with open(names[-1], "w", encoding="utf-8-sig") as o:
+                o.write(f"{self.name} {self.ep}화 다시 녹음할 곳 {len(redo)}곳\n\n")
+                for i in redo:
+                    o.write(f"{int(i['t'] // 60)}분 {int(i['t'] % 60)}초  {i['spk']}  [{i['kind']}]\n  대본: {i['text']}\n"
+                            + (f"  들린 말: {i['heard']}\n" if i["heard"] else "") + "\n")
         names.append(out("편집표", "csv"))
-        by = {r["id"]: r for r in rows}
+        by = {m["id"]: dict(m, gap=None, type="장면 전환" if m["kind"] == "scene" else "효과음") for m in marks}
+        by.update({r["id"]: r for r in rows})
         with open(names[-1], "w", encoding="utf-8-sig", newline="") as f:
             w = csv.writer(f)
             w.writerow(["시작", "끝", "앞 간격(초)", "간격 유형", "화자", "대본", "쪽", "상태"])
@@ -483,7 +567,7 @@ class Project:
                 w.writerow([tm(p["s"]) if p else "", tm(p["e"]) if p else "",
                             "" if not p or p["gap"] is None else round(p["gap"], 2), label,
                             r["spk"], r["t"], r["page"], r["status"]])
-        self.result = dict(mono=monos, short=len(short), files=[os.path.basename(f) for f in names], tracks=made, folder=folder,
+        self.result = dict(mono=monos, marks=len(marks), redo=len(redo), short=len(short), files=[os.path.basename(f) for f in names], tracks=made, folder=folder,
                            dur=n / audio.SR, placed=rows)
         return self.result
 
@@ -516,9 +600,11 @@ class Project:
         fresh = [s for s in dict.fromkeys(base(s) for s in self.speakers() if s != "?")
                  if set(self.cast.get(s, {}).get("eps", [])) <= {self.ep}] \
             if any(set(c["eps"]) - {self.ep} for c in self.cast.values()) else []
+        plan = self.plan() if self.analyzed else ([], [])
         return dict(name=self.name, title=self.title, cast=self.cast, fresh=fresh, changes=self.changes(),
                     versions=[dict(name=v["name"], at=v["at"]) for v in self.versions], pdf=self.pdf_name, ver=os.environ.get("ABE_BUILD", ""), ep=self.ep, ep_by=self.ep_by,
                     range=[self.book.first[0], self.book.last[0]] if self.book else None, speakers=n, first=self.first, narr_mono=self.narr_mono, cast_mono=self.cast_mono, shorten=self.shorten, fade=self.fade,
+                    issues=self.issues(plan), marks=plan[1],
                     pauses=[{k: v for k, v in p.items() if k != "cut"} for p in self.pauses(self.clips())] if self.analyzed else [], analyzed=self.analyzed,
                     files=[dict(name=f["name"], dur=f["dur"], spk=f["spk"], quiet=f["quiet"], by=f["by"], match=f["match"],
                                 ep=SC.episode_in_name(f["name"], self.book) if self.book else None) for f in self.files],

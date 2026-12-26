@@ -15,6 +15,7 @@ def is_sfx(t):
     return bool(SFX.match(t)) and not NOT_SFX.search(t)
 
 
+SCENE = re.compile(r"^[*＊\s]*[*＊][*＊\s]*$")          # * * * 장면 전환
 TITLE = re.compile(r"@[^\r\n]*?(\d+)\s*화")
 
 
@@ -254,11 +255,13 @@ def parse(book, ep):
                 and not re.match(r"[“‘\-]", u["t"]) and not (p["t"][0] in "“‘" and not openq))
         if cont and u["k"] == "None" and (is_sfx(p["t"]) or (is_sfx(u["t"]) and p["t"][-1] in ".!?…")):
             cont = False
+        if SCENE.match(u["t"]) or (p and SCENE.match(p["t"])):
+            cont = False
         if cont:
             p["t"] += (" " if p["tail"] or p["t"][-1] in ".?!…" else "") + u["t"]
             p["full"], p["tail"] = u["full"], u["tail"]
             continue
-        dlg = u["k"] != "None" or re.match(r"[“‘'\-]", u["t"])
+        dlg = not SCENE.match(u["t"]) and (u["k"] != "None" or re.match(r"[“‘'\-]", u["t"]))
         paras.append(dict(u, dlg=bool(dlg), brk=brk))
         brk = False
     for i, p in enumerate(paras):
@@ -267,7 +270,9 @@ def parse(book, ep):
     out = [dict(id=0, u=-1, kind="title", spk=NARR, t=f"{ep}화", page=a + 1, brk=False)]
     for ui, p in enumerate(paras):
         spk = p["spk"] if p["dlg"] else NARR
-        if not hangul(p["t"]):
+        if SCENE.match(p["t"]):
+            parts, kind = [p["t"]], "scene"
+        elif not hangul(p["t"]):
             parts, kind = [p["t"]], "silent"
         elif not p["dlg"] and is_sfx(p["t"]):
             parts, kind = [p["t"]], "sfx"

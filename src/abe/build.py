@@ -2,7 +2,7 @@
 import numpy as np
 from .audio import SR, FR
 
-# 완성본 3개 화(121·138·142화)에서 잰 중앙값(초)
+# 완성본 3개 화(121·138·142화)에서 잰 중앙값(초). 장면 전환은 * * *가 있는 완성본 7개 화에서 쟀다 (2.30~4.35초)
 GAPS = dict(
     narr_sent=(0.85, "나레이션 안에서 문장 사이"),
     narr_narr=(1.07, "나레이션 문단 → 문단"),
@@ -15,7 +15,7 @@ GAPS = dict(
     silent=(1.04, "“……” 무음 대사 자리"),
     sfx=(2.35, "효과음 자리"),
     title=(5.57, "화 제목 → 본문"),
-    scene=(2.00, "장면 전환 (빨간 가로줄, 측정값 없음)"),
+    scene=(3.45, "장면 전환 (* * *)"),
     head=(3.88, "맨 앞 무음"),
     tail=(6.42, "맨 뒤 무음"),
 )
@@ -25,6 +25,8 @@ DEFAULTS = {k: v[0] for k, v in GAPS.items()}
 def gap_type(a, b, between):
     if a["kind"] == "title":
         return "title"
+    if any(m["kind"] == "scene" for m in between):
+        return "scene"
     if any(m["kind"] == "sfx" for m in between):
         return "sfx"
     if any(m["kind"] == "silent" for m in between):
@@ -47,7 +49,7 @@ def _join(y, i, j, fade):
     return np.concatenate([y[:i - h], y[i - h:i + h] * r + y[j - h:j + h] * r[::-1], y[j + h:]])
 
 
-def _cut(x, env, s, e, tight_s, tight_e, cuts=(), fade=.05):
+def _cut(x, env, s, e, tight_s, tight_e, cuts=(), fade=.05, dry=False):
     """앞뒤 여유(숨/잔향)를 조금 남겨 자르고 페이드. returns 소리, 앞여유 샘플, 뒤여유 샘플"""
     def quiet(t):                               # 이어 말한 곳은 근처에서 가장 조용한 지점
         a, b = max(0, int((t - .12) * FR)), min(len(env), int((t + .12) * FR))
@@ -55,6 +57,9 @@ def _cut(x, env, s, e, tight_s, tight_e, cuts=(), fade=.05):
     s, e = quiet(s) if tight_s else s, quiet(e) if tight_e else e
     ps, pe = (0 if tight_s else .04), (0 if tight_e else .12)
     i0, i1 = max(0, int((s - ps) * SR)), min(len(x), int((e + pe) * SR))
+    if dry:                                     # 길이만 필요할 때
+        y = range(i1 - i0 - sum(int(b * SR) - int(a * SR) for a, b in cuts))
+        return y, int(s * SR) - i0, i1 - int(e * SR)
     y = np.asarray(x[i0:i1], np.float32) / 2147483648
     fi, fo = min(len(y), int((.005 if tight_s else .03) * SR)), min(len(y), int((.008 if tight_e else .1) * SR))
     if fi:
@@ -66,15 +71,54 @@ def _cut(x, env, s, e, tight_s, tight_e, cuts=(), fade=.05):
     return y, int(s * SR) - i0, i1 - int(e * SR)
 
 
-def render(script, clips, gaps, sfx, get_audio, fade=.05):
+def _slots(items, gap, g, sfx, get_audio, dry):
+    """효과음과 장면 전환 자리를 간격 안에 나눠 놓는다. returns 간격, [(문장, 시작 초, 길이 초, 소리)]"""
+    fx = {m["id"]: get_audio(sfx[m["id"]])[0] for m in items if m["id"] in sfx}
+    used = sum(len(x) for x in fx.values()) / SR
+    empty, pad = len(items) - len(fx), .3 * (len(items) + 1)
+    gap = max(gap, used + .5 * empty + pad)
+    most = lambda m: max(.5, g["sfx" if m["kind"] == "sfx" else "scene"] - .6)
+    long = [len(fx[m["id"]]) / SR if m["id"] in fx else min(most(m), (gap - used - pad) / empty) for m in items]
+    at, out = (gap - sum(long) - .3 * (len(items) - 1)) / 2, []
+    for m, n in zip(items, long):
+        y = fx.get(m["id"])
+        out.append((m, at, n, y if y is None or dry else np.asarray(y, np.float32) / 2147483648))
+        at += n + .3
+    return gap, out
+
+
+def tone(marks, n, hz=1000., level=.1):
+    """효과음 넣을 구간에만 사인파가 나는 소리"""
+    out = np.zeros((n, 2), np.float32)
+    for m in marks:
+        a, b = int(m["s"] * SR), min(n, int(m["e"] * SR))
+        y = level * np.sin(2 * np.pi * hz * np.arange(b - a) / SR)
+        k = min(len(y) // 2, int(.01 * SR))
+        if k:
+            y[:k] *= np.linspace(0, 1, k)
+            y[-k:] *= np.linspace(1, 0, k)
+        out[a:b] = y[:, None]
+    return out
+
+
+def render(script, clips, gaps, sfx, get_audio, fade=.05, dry=False):
     """
     clips: {문장id: [dict(file,s,e,tight_s,tight_e,cuts)]}, sfx: {문장id: 파일}
-    returns 배치된 소리 [(시작 샘플, 소리, 화자)], 전체 샘플 수, 줄별 배치표
+    returns 배치된 소리 [(시작 샘플, 소리, 화자)], 전체 샘플 수, 줄별 배치표, 효과음 자리 [dict(id,kind,s,e)]
+    dry=True면 소리는 읽지 않고 시간만 셈한다
     """
     g = dict(DEFAULTS, **{k: float(v) for k, v in gaps.items()})
-    place, rows = [], []
+    place, rows, marks = [], [], []
     t = int(g["head"] * SR)
     prev, between = None, []
+
+    def put(slots):
+        for m, at, n, y in slots:
+            s, e = t / SR + at, t / SR + at + n
+            marks.append(dict(id=m["id"], kind=m["kind"], s=s, e=e))
+            if y is not None:
+                place.append((int(s * SR), y, "효과음"))
+                rows.append(dict(id=m["id"], s=s, e=e, gap=None, type="효과음"))
     for u in script:
         if not clips.get(u["id"]):
             between.append(u)
@@ -82,29 +126,33 @@ def render(script, clips, gaps, sfx, get_audio, fade=.05):
         if prev is not None:
             kind = gap_type(prev, u, between)
             gap = g[kind]
-            fx = [(m, np.asarray(get_audio(sfx[m["id"]])[0], np.float32) / 2147483648) for m in between if m["id"] in sfx]
-            if fx:
-                need = sum(len(y) for _, y in fx) / SR + .3 * (len(fx) + 1)
-                gap = max(gap, need)
-                at = t + int((gap - need) / 2 * SR) + int(.3 * SR)
-                for m, y in fx:
-                    place.append((at, y, "효과음"))
-                    rows.append(dict(id=m["id"], s=at / SR, e=(at + len(y)) / SR, gap=None, type="효과음"))
-                    at += len(y) + int(.3 * SR)
+            items = [m for m in between if m["kind"] in ("sfx", "scene")]
+            if not any(m["kind"] == "scene" for m in items) and (u["brk"] or any(m["brk"] for m in between)):
+                items.append(dict(id=None, kind="scene"))
+            if items:
+                if len({m["kind"] for m in items}) > 1:     # 장면이 바뀌는 곳에 효과음도 있으면 둘 다 들어갈 만큼
+                    gap = max(gap, g["scene"]) + g["sfx"]
+                gap, slots = _slots(items, gap, g, sfx, get_audio, dry)
+                put(slots)
             t += int(round(gap * SR))
         else:
             kind, gap = None, None
         s0 = t
         for k, c in enumerate(clips[u["id"]]):
             x, env = get_audio(c["file"])
-            y, a, b = _cut(x, env, c["s"], c["e"], c.get("tight_s"), c.get("tight_e"), c.get("cuts", ()), fade)
+            y, a, b = _cut(x, env, c["s"], c["e"], c.get("tight_s"), c.get("tight_e"), c.get("cuts", ()), fade, dry)
             if k:
                 t += int(.18 * SR)              # 이어붙인 자리
             place.append((t - a, y, u["spk"]))
             t += len(y) - a - b
         rows.append(dict(id=u["id"], s=s0 / SR, e=t / SR, gap=gap, type=kind))
         prev, between = u, []
-    return place, t + int(g["tail"] * SR), rows
+    last = [m for m in between if m["kind"] == "sfx"] if prev is not None else []
+    if last:                                    # 마지막 대사 뒤의 효과음
+        gap, slots = _slots(last, g["sfx"], g, sfx, get_audio, dry)
+        put(slots)
+        t += int(gap * SR)
+    return place, t + int(g["tail"] * SR), rows, marks
 
 
 def mix(place, n, who=None, gain=1.):
