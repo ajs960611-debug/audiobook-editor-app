@@ -30,7 +30,7 @@ class Project:
         self.sfx, self.sfx_names = {}, {}
         self.reset()
         for f in self.files:
-            f["spk"], f["by"] = [], None
+            f["spk"], f["by"], f["match"] = [], None, None
         self.find_ep()
 
     def find_ep(self):
@@ -52,16 +52,19 @@ class Project:
         self.sfx, self.sfx_names = {}, {}
         self.reset()
         for f in self.files:
-            f["by"] = None
+            f["by"] = f["match"] = None
         self.relink()
 
-    def relink(self):
-        """파일 이름으로 인물을 어림잡는다. 여러 파일에 똑같이 든 이름은 작품 제목으로 보고 뺀다."""
+    def by_name(self):
+        """파일 이름으로 어림잡은 인물. 여러 파일에 똑같이 든 이름은 작품 제목으로 보고 뺀다."""
         g = [self.guess(f["name"]) for f in self.files]
         common = {s for h in g for s in h if len(g) > 2 and sum(s in q for q in g) > len(g) / 2}
-        for f, h in zip(self.files, g):
-            if f["by"] != "user":
-                f["spk"] = [s for s in h if s not in common] if not f["quiet"] else []
+        return [[] if f["quiet"] else [s for s in h if s not in common] for f, h in zip(self.files, g)]
+
+    def relink(self):
+        for f, h in zip(self.files, self.by_name()):
+            if f["by"] != "user" and not f["match"]:
+                f["spk"] = h
 
     def speakers(self):
         out = []
@@ -82,7 +85,7 @@ class Project:
         x = audio.open_pcm(pcm)
         env = audio.envelope(x)
         self.files.append(dict(name=name, path=path, pcm=pcm, env=env, dur=len(x) / audio.SR,
-                               spk=[], by=None, quiet=not audio.speech_runs(env)[0]))
+                               spk=[], by=None, match=None, quiet=not audio.speech_runs(env)[0]))
         self.relink()
         self.reset()
         self.find_ep()
@@ -104,7 +107,8 @@ class Project:
         self.reset()
 
     # ---- 분석
-    def analyze(self, progress):
+    def listen(self, progress):
+        """녹음을 받아쓴다. 한 번 들은 파일은 저장해 둔 것을 쓴다. returns {파일 번호: 받아쓴 내용}"""
         if not self.script:
             raise ValueError("몇 화인지 먼저 알려 주세요.")
         self.reset()
@@ -122,6 +126,24 @@ class Project:
                                         lambda p: progress(.9 * (done + p * f["dur"]) / total, f"듣는 중: {f['name']}"))
             done += f["dur"]
         progress(.9, "캐릭터를 찾는 중")
+        return recs
+
+    def match(self, progress):
+        """올리자마자 하는 일: 파일마다 어떤 캐릭터인지 찾는다."""
+        heard = self.link(self.listen(progress))
+        if heard:
+            self.hint(heard)
+
+    def hint(self, heard):
+        """잘 안 맞을 때만 앞뒤 두 화와 견줘 본다"""
+        txt = "".join(heard)
+        sc = {e: self.book.match(e, txt) for e in range(self.ep - 2, self.ep + 3) if self.book.has(e)}
+        top = max(sc, key=sc.get)
+        if top != self.ep and sc[top] > 1.5 * sc[self.ep] and sc[top] > .15:
+            self.warn.insert(0, f"녹음 내용이 {self.ep}화가 아니라 {top}화 대본과 비슷합니다. 화 번호를 {top}로 바꿔 주세요.")
+
+    def analyze(self, progress):
+        recs = self.listen(progress)
         heard = self.link(recs)
         low = bool(heard)
         for k, (fi, rec) in enumerate(recs.items()):
@@ -144,12 +166,8 @@ class Project:
                 low = True
                 self.warn.append(f"‘{f['name']}’은 지정한 인물({', '.join(f['spk'])})의 대본과 {r['rate']:.0%}만 맞습니다. "
                                  "인물 지정이나 화 번호를 확인하세요.")
-        if low:                                 # 잘 안 맞을 때만 앞뒤 두 화와 견줘 본다
-            txt = "".join(heard)
-            sc = {e: self.book.match(e, txt) for e in range(self.ep - 2, self.ep + 3) if self.book.has(e)}
-            top = max(sc, key=sc.get)
-            if top != self.ep and sc[top] > 1.5 * sc[self.ep] and sc[top] > .15:
-                self.warn.insert(0, f"녹음 내용이 {self.ep}화가 아니라 {top}화 대본과 비슷합니다. 화 번호를 {top}로 바꿔 다시 분석해 보세요.")
+        if low:
+            self.hint(heard)
         n = sum(x["kind"].startswith("글자로") and not x["keep"] for x in self.extras)
         if n:
             self.warn.append(f"글자로 인식되지 않은 소리 {n}개를 빼 두었습니다. 웃음이나 감탄사 연기일 수 있으니 ‘대본에 없음’에서 들어 보세요.")
@@ -164,23 +182,26 @@ class Project:
         for u in units:
             tot[u["spk"]] = tot.get(u["spk"], 0) + len(match.norm(u["t"]))
         for fi, rec in recs.items():
-            if self.files[fi]["by"] == "user":
-                continue
             us = [dict(u) for u in units]
             res[fi] = r = match.analyze(rec, us)
             got[fi] = {}
             for k, ts in r["takes"].items():
                 v = us[k]["n"] * max(min(1, t["cov"]) * t["score"] for t in ts)
                 got[fi][us[k]["spk"]] = got[fi].get(us[k]["spk"], 0) + v
+        for fi, g in got.items():               # 화면에 보일 일치율: 그 캐릭터 대사 가운데 이 녹음에서 들린 비율
+            self.files[fi]["match"] = {s: min(1., v / max(1, tot[s])) for s, v in g.items()}
+        got = {fi: g for fi, g in got.items() if self.files[fi]["by"] != "user"}
         best = {s: max(g.get(s, 0) for g in got.values()) for s in tot} if got else {}
-        lost = []
+        lost, names = [], self.by_name()
         for fi, g in got.items():
             f, n = self.files[fi], max(1, len(res[fi]["heard"]))
             hit = [s for s in tot if s != "?" and g.get(s, 0) >= .5 * best[s] > 0
                    and (g[s] >= .3 * tot[s] or (g[s] >= .15 * n and g[s] >= 6))]
             if hit:
                 f["spk"] = hit
-            elif not f["spk"]:
+            else:                               # 들어서 못 찾으면 파일 이름을 따른다
+                f["spk"] = names[fi]
+            if not f["spk"]:
                 lost.append(res[fi]["heard"])
                 self.warn.append(f"‘{f['name']}’에서 캐릭터를 찾지 못했습니다. 화 번호를 확인하거나 인물을 직접 골라 주세요.")
         return lost
@@ -304,7 +325,7 @@ class Project:
                 n[u["spk"]] = n.get(u["spk"], 0) + 1
         return dict(pdf=self.pdf_name, ver=os.environ.get("ABE_BUILD", ""), ep=self.ep, ep_by=self.ep_by,
                     range=[self.book.first[0], self.book.last[0]] if self.book else None, speakers=n, first=self.first, analyzed=self.analyzed,
-                    files=[dict(name=f["name"], dur=f["dur"], spk=f["spk"], quiet=f["quiet"], by=f["by"],
+                    files=[dict(name=f["name"], dur=f["dur"], spk=f["spk"], quiet=f["quiet"], by=f["by"], match=f["match"],
                                 ep=SC.episode_in_name(f["name"], self.book) if self.book else None) for f in self.files],
                     gaps=[dict(k=k, name=v[1], v=self.gaps[k], d=v[0]) for k, v in build.GAPS.items()],
                     rows=self.rows(), extras=[dict(x, keep=self.keep.get(x["id"], False)) for x in self.extras],

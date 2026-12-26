@@ -186,6 +186,8 @@ class H(BaseHTTPRequestHandler):
                     if not P.files:
                         raise ValueError("녹음 파일을 올려 주세요.")
                     start(P.analyze, "준비 중")
+                elif u.path == "/match":
+                    start(P.match, "캐릭터를 찾는 중")
                 elif u.path == "/render":
                     start(lambda pr: P.render(bool(d.get("wav")), d.get("fmt"), pr), "만드는 중")
                 elif u.path == "/open":
