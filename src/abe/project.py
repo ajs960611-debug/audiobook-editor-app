@@ -1,7 +1,7 @@
 """작업 하나의 상태: 대본, 녹음, 선택, 결과."""
 import os, re, csv, json, time, shutil, hashlib, difflib, unicodedata
 import numpy as np
-from . import script as SC, audio, match, build
+from . import script as SC, audio, match, build, pause
 
 
 def base(n):
@@ -31,6 +31,7 @@ class Project:
         self.script, self.files = [], []
         self.sfx, self.sfx_names = {}, {}
         self.gaps, self.first = dict(build.DEFAULTS), False
+        self.shorten, self.fade = True, True    # 문장 안의 긴 쉼 줄이기, 줄인 자리에 50ms 페이드
         self.prefs = os.path.join(work, "설정.json")
         try:                                    # 다음에 켜도 고른 대로
             with open(self.prefs, encoding="utf-8") as f:
@@ -51,6 +52,7 @@ class Project:
         self.gaps.update({k: float(v) for k, v in d.get("gaps", {}).items() if k in self.gaps})
         self.first, self.narr_mono = d.get("first") is True, d.get("narr_mono", self.narr_mono) is True
         self.cast_mono = d.get("cast_mono", self.cast_mono) is True
+        self.shorten, self.fade = d.get("shorten", True) is True, d.get("fade", True) is True
         if self.versions:
             p = os.path.join(self.home, self.versions[-1]["file"])
             if os.path.exists(p):
@@ -61,7 +63,7 @@ class Project:
             return
         p = os.path.join(self.home, "project.json")
         d = dict(name=self.name, title=self.title, versions=self.versions, cast=self.cast, gaps=self.gaps,
-                 first=self.first, narr_mono=self.narr_mono, cast_mono=self.cast_mono, opened=time.time(),
+                 first=self.first, narr_mono=self.narr_mono, cast_mono=self.cast_mono, shorten=self.shorten, fade=self.fade, opened=time.time(),
                  range=[self.book.first[0], self.book.last[0]] if self.book else None)
         with open(p + ".tmp", "w", encoding="utf-8") as f:
             json.dump(d, f, ensure_ascii=False, indent=1)
@@ -140,6 +142,7 @@ class Project:
     def reset(self):
         self.takes, self.extras, self.warn, self.chosen, self.keep = {}, [], [], {}, {}
         self.analyzed, self.result = False, None
+        self.recs, self.uncut = {}, set()       # 들은 내용, 줄이지 않기로 한 쉼
 
     # ---- 입력
     def set_pdf(self, path, name, force=False):
@@ -316,6 +319,7 @@ class Project:
         if n:
             self.warn.append(f"글자로 인식되지 않은 소리 {n}개를 빼 두었습니다. 웃음이나 감탄사 연기일 수 있으니 ‘대본에 없음’에서 들어 보세요.")
         self.keep = {x["id"]: x["keep"] for x in self.extras}
+        self.recs = {fi: {k: r[k] for k in ("words", "runs", "th")} for fi, r in recs.items()}
         self.analyzed = True
         self.meet()
 
@@ -389,6 +393,22 @@ class Project:
                 c.append(piece)
         return out
 
+    def pauses(self, clips):
+        """줄일 쉼 목록. on=False는 원래대로 두기로 한 것"""
+        if not self.shorten:
+            return []
+        ps = pause.find(self.script, clips, self.recs, [f["env"] for f in self.files], self.gaps)
+        return [dict(p, on=p["key"] not in self.uncut) for p in ps]
+
+    def listen_pause(self, key):
+        """쉼을 줄인 그 문장 소리"""
+        clips = self.clips()
+        p = next(p for p in self.pauses(clips) if p["key"] == key)
+        c, f = clips[p["u"]][p["n"]], self.files[p["file"]]
+        cuts = [q["cut"] for q in self.pauses(clips) if (q["u"], q["n"]) == (p["u"], p["n"]) and (q["on"] or q["key"] == key)]
+        return build._cut(audio.open_pcm(f["pcm"]), f["env"], c["s"], c["e"], c.get("tight_s"), c.get("tight_e"),
+                          cuts, .05 if self.fade else 0)[0]
+
     # ---- 결과
     def tracks(self):
         """[(캐릭터, {대본 표기들})] 나레이션, 등장 순. '노인(20대)'는 '노인' 트랙에 넣는다."""
@@ -408,7 +428,10 @@ class Project:
         clips = self.clips()
         if not clips:
             raise ValueError("배치할 소리가 없습니다. 먼저 분석을 실행하세요.")
-        place, n, rows = build.render(self.script, clips, self.gaps, self.sfx, get)
+        short = [p for p in self.pauses(clips) if p["on"]]
+        for p in short:
+            clips[p["u"]][p["n"]].setdefault("cuts", []).append(p["cut"])
+        place, n, rows = build.render(self.script, clips, self.gaps, self.sfx, get, .05 if self.fade else 0)
         fmt = "mp3" if fmt == "mp3" else "wav"
         self.last = (wav, fmt)
         folder = f"{self.ep}화"
@@ -460,7 +483,7 @@ class Project:
                 w.writerow([tm(p["s"]) if p else "", tm(p["e"]) if p else "",
                             "" if not p or p["gap"] is None else round(p["gap"], 2), label,
                             r["spk"], r["t"], r["page"], r["status"]])
-        self.result = dict(mono=monos, files=[os.path.basename(f) for f in names], tracks=made, folder=folder,
+        self.result = dict(mono=monos, short=len(short), files=[os.path.basename(f) for f in names], tracks=made, folder=folder,
                            dur=n / audio.SR, placed=rows)
         return self.result
 
@@ -495,7 +518,8 @@ class Project:
             if any(set(c["eps"]) - {self.ep} for c in self.cast.values()) else []
         return dict(name=self.name, title=self.title, cast=self.cast, fresh=fresh, changes=self.changes(),
                     versions=[dict(name=v["name"], at=v["at"]) for v in self.versions], pdf=self.pdf_name, ver=os.environ.get("ABE_BUILD", ""), ep=self.ep, ep_by=self.ep_by,
-                    range=[self.book.first[0], self.book.last[0]] if self.book else None, speakers=n, first=self.first, narr_mono=self.narr_mono, cast_mono=self.cast_mono, analyzed=self.analyzed,
+                    range=[self.book.first[0], self.book.last[0]] if self.book else None, speakers=n, first=self.first, narr_mono=self.narr_mono, cast_mono=self.cast_mono, shorten=self.shorten, fade=self.fade,
+                    pauses=[{k: v for k, v in p.items() if k != "cut"} for p in self.pauses(self.clips())] if self.analyzed else [], analyzed=self.analyzed,
                     files=[dict(name=f["name"], dur=f["dur"], spk=f["spk"], quiet=f["quiet"], by=f["by"], match=f["match"],
                                 ep=SC.episode_in_name(f["name"], self.book) if self.book else None) for f in self.files],
                     gaps=[dict(k=k, name=v[1], v=self.gaps[k], d=v[0]) for k, v in build.GAPS.items()],

@@ -218,11 +218,14 @@ class H(BaseHTTPRequestHandler):
                 return self.send(JOB)
             if not P:
                 raise ValueError("프로젝트를 먼저 열어 주세요.")
-            if u.path == "/clip":
-                f = P.files[int(q["file"])]
-                x = audio.open_pcm(f["pcm"])
-                a = max(0, int((float(q["s"]) - .05) * audio.SR))
-                b = min(len(x), int((float(q["e"]) + .15) * audio.SR), a + 120 * audio.SR)
+            if u.path in ("/clip", "/pause"):
+                if u.path == "/pause":
+                    x = (P.listen_pause(q["key"]) * 2147483000.).astype(np.int32)
+                    a, b = 0, len(x)
+                else:
+                    x = audio.open_pcm(P.files[int(q["file"])]["pcm"])
+                    a = max(0, int((float(q["s"]) - .05) * audio.SR))
+                    b = min(len(x), int((float(q["e"]) + .15) * audio.SR), a + 120 * audio.SR)
                 o = io.BytesIO()
                 with wave.open(o, "wb") as w:
                     w.setnchannels(2); w.setsampwidth(2); w.setframerate(audio.SR)
@@ -352,6 +355,11 @@ class H(BaseHTTPRequestHandler):
                     P.gaps[k] = min(60., max(0., float(v)))
         if "first" in d:
             P.first = bool(d["first"])
+        for k in ("shorten", "fade"):
+            if k in d:
+                setattr(P, k, bool(d[k]))
+        if "pause" in d:
+            (P.uncut.discard if d["on"] else P.uncut.add)(str(d["pause"]))
         if "narr_mono" in d or "cast_mono" in d:
             P.set_mono(d.get("narr_mono"), d.get("cast_mono"))
         if "pick" in d:

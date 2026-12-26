@@ -10,6 +10,8 @@ GAPS = dict(
     dlg_narr=(1.10, "대사 → 나레이션"),
     dlg_dlg=(0.98, "인물 → 다른 인물"),
     dlg_sent=(0.54, "한 인물 대사 안에서 문장 사이"),
+    pause=(0.50, "문장 안의 쉼 (이보다 길면 줄임)"),
+    dots=(0.70, "문장 안의 “……” 쉼 (이보다 길면 줄임)"),
     silent=(1.04, "“……” 무음 대사 자리"),
     sfx=(2.35, "효과음 자리"),
     title=(5.57, "화 제목 → 본문"),
@@ -36,7 +38,16 @@ def gap_type(a, b, between):
         "dlg_sent" if x == y == "dlg" else f"{x}_{y}"
 
 
-def _cut(x, env, s, e, tight_s, tight_e):
+def _join(y, i, j, fade):
+    """y에서 i~j 샘플을 덜어 낸다. fade초 동안 앞소리는 서서히 줄이고 뒷소리는 서서히 올려 겹친다."""
+    h = min(int(fade * SR) // 2, i, len(y) - j, (j - i) // 2)
+    if h < 1:
+        return np.concatenate([y[:i], y[j:]])
+    r = np.linspace(1, 0, 2 * h, dtype=np.float32)[:, None]
+    return np.concatenate([y[:i - h], y[i - h:i + h] * r + y[j - h:j + h] * r[::-1], y[j + h:]])
+
+
+def _cut(x, env, s, e, tight_s, tight_e, cuts=(), fade=.05):
     """앞뒤 여유(숨/잔향)를 조금 남겨 자르고 페이드. returns 소리, 앞여유 샘플, 뒤여유 샘플"""
     def quiet(t):                               # 이어 말한 곳은 근처에서 가장 조용한 지점
         a, b = max(0, int((t - .12) * FR)), min(len(env), int((t + .12) * FR))
@@ -50,12 +61,14 @@ def _cut(x, env, s, e, tight_s, tight_e):
         y[:fi] *= np.linspace(0, 1, fi, dtype=np.float32)[:, None]
     if fo:
         y[-fo:] *= np.linspace(1, 0, fo, dtype=np.float32)[:, None]
+    for a, b in sorted(cuts, reverse=True):     # 문장 안의 긴 쉼. 페이드를 꺼도 '틱' 소리는 나지 않게 2ms는 겹친다
+        y = _join(y, int(a * SR) - i0, int(b * SR) - i0, fade or .002)
     return y, int(s * SR) - i0, i1 - int(e * SR)
 
 
-def render(script, clips, gaps, sfx, get_audio):
+def render(script, clips, gaps, sfx, get_audio, fade=.05):
     """
-    clips: {문장id: [dict(file,s,e,tight_s,tight_e)]}, sfx: {문장id: 파일}
+    clips: {문장id: [dict(file,s,e,tight_s,tight_e,cuts)]}, sfx: {문장id: 파일}
     returns 배치된 소리 [(시작 샘플, 소리, 화자)], 전체 샘플 수, 줄별 배치표
     """
     g = dict(DEFAULTS, **{k: float(v) for k, v in gaps.items()})
@@ -84,7 +97,7 @@ def render(script, clips, gaps, sfx, get_audio):
         s0 = t
         for k, c in enumerate(clips[u["id"]]):
             x, env = get_audio(c["file"])
-            y, a, b = _cut(x, env, c["s"], c["e"], c.get("tight_s"), c.get("tight_e"))
+            y, a, b = _cut(x, env, c["s"], c["e"], c.get("tight_s"), c.get("tight_e"), c.get("cuts", ()), fade)
             if k:
                 t += int(.18 * SR)              # 이어붙인 자리
             place.append((t - a, y, u["spk"]))
