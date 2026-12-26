@@ -1,11 +1,17 @@
 """작업 하나의 상태: 대본, 녹음, 선택, 결과."""
-import os, re, csv, shutil, unicodedata
+import os, re, csv, json, shutil, unicodedata
 import numpy as np
 from . import script as SC, audio, match, build
 
 
 def base(n):
     return re.sub(r"\(.*?\)|\s", "", n)
+
+
+def actor(name):
+    """파일 이름 속 '성우명(성별)'. 예: 작품_민수(남)_01.wav -> 민수(남). 없으면 None"""
+    m = re.search(r"([0-9A-Za-z가-힣]+)\s*\(\s*(남자?|여자?|남성|여성)\s*\)", unicodedata.normalize("NFC", name))
+    return f"{m[1]}({m[2]})" if m else None
 
 
 class Project:
@@ -17,6 +23,12 @@ class Project:
         self.script, self.files = [], []
         self.sfx, self.sfx_names = {}, {}
         self.gaps, self.first = dict(build.DEFAULTS), False
+        self.prefs = os.path.join(work, "설정.json")
+        try:                                    # 다음에 켜도 고른 대로
+            with open(self.prefs, encoding="utf-8") as f:
+                self.narr_mono = json.load(f).get("narr_mono") is True
+        except (OSError, ValueError, AttributeError):
+            self.narr_mono = False
         self.reset()
 
     def reset(self):
@@ -38,8 +50,9 @@ class Project:
         if not self.book or self.ep_by == "user":
             return
         eps = {e for e in (SC.episode_in_name(f["name"], self.book) for f in self.files) if e}
-        if len(eps) == 1 and self.ep != (ep := eps.pop()):
-            self.set_ep(ep, "name")
+        if len(eps) == 1:
+            if self.ep not in eps:
+                self.set_ep(eps.pop(), "name")
         elif len(eps) > 1 or (self.ep and not eps):      # 서로 다르면 묻는다
             self.script, self.ep, self.ep_by = [], None, None
             self.reset()
@@ -101,6 +114,11 @@ class Project:
         audio.to_pcm(path, path + ".pcm")
         self.sfx[sid], self.sfx_names[sid] = path + ".pcm", name
         self.result = None
+
+    def set_narr_mono(self, on):
+        self.narr_mono, self.result = bool(on), None
+        with open(self.prefs, "w", encoding="utf-8") as f:
+            json.dump(dict(narr_mono=self.narr_mono), f)
 
     def set_speaker(self, sid, spk):
         self.script[sid]["spk"] = spk
@@ -280,11 +298,22 @@ class Project:
         del y
         used = {s for _, _, s in place}
         todo = [(k, w) for k, w in self.tracks() if w & used]
-        made = []
+        made, narr = [], None
+        spk = {u["id"]: u["spk"] for u in self.script}
+        who = {}                                # 화자별로 실제 쓴 녹음의 성우 이름
+        for sid, cs in clips.items():
+            for c in cs:
+                a = actor(self.files[c["file"]]["name"])
+                if a and a not in who.setdefault(spk[sid], []):
+                    who[spk[sid]].append(a)
         for i, (k, w) in enumerate(todo):
             progress(.1 + .9 * i / len(todo), f"트랙 만드는 중: {k}")
-            f = out(re.sub(r"[^0-9A-Za-z가-힣&]+", "_", k).strip("_") or "화자모름", fmt)
-            audio.save(f, build.mix(place, n, w, gain))
+            c = re.sub(r"[^0-9A-Za-z가-힣&]+", "_", k).strip("_") or "화자모름"
+            acts = list(dict.fromkeys(a for s in w for a in who.get(s, [])))
+            f = os.path.join(d, f"{self.ep}화_{'&'.join(acts)}_{c}.{fmt}") if acts else out(c, fmt)
+            if SC.NARR in w:
+                narr = os.path.basename(f)
+            audio.save(f, build.mix(place, n, w, gain), mono=self.narr_mono and SC.NARR in w)
             made.append(os.path.basename(f))
         names.append(out("편집표", "csv"))
         by = {r["id"]: r for r in rows}
@@ -298,7 +327,7 @@ class Project:
                 w.writerow([tm(p["s"]) if p else "", tm(p["e"]) if p else "",
                             "" if not p or p["gap"] is None else round(p["gap"], 2), label,
                             r["spk"], r["t"], r["page"], r["status"]])
-        self.result = dict(files=[os.path.basename(f) for f in names], tracks=made, folder=folder,
+        self.result = dict(narr=narr, narr_mono=self.narr_mono, files=[os.path.basename(f) for f in names], tracks=made, folder=folder,
                            dur=n / audio.SR, placed=rows)
         return self.result
 
@@ -324,7 +353,7 @@ class Project:
             if u["kind"] in ("narr", "dlg", "title"):
                 n[u["spk"]] = n.get(u["spk"], 0) + 1
         return dict(pdf=self.pdf_name, ver=os.environ.get("ABE_BUILD", ""), ep=self.ep, ep_by=self.ep_by,
-                    range=[self.book.first[0], self.book.last[0]] if self.book else None, speakers=n, first=self.first, analyzed=self.analyzed,
+                    range=[self.book.first[0], self.book.last[0]] if self.book else None, speakers=n, first=self.first, narr_mono=self.narr_mono, analyzed=self.analyzed,
                     files=[dict(name=f["name"], dur=f["dur"], spk=f["spk"], quiet=f["quiet"], by=f["by"], match=f["match"],
                                 ep=SC.episode_in_name(f["name"], self.book) if self.book else None) for f in self.files],
                     gaps=[dict(k=k, name=v[1], v=self.gaps[k], d=v[0]) for k, v in build.GAPS.items()],

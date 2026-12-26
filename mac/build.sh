@@ -18,7 +18,7 @@ cat > "$A/Info.plist" <<E
 <key>CFBundleExecutable</key><string>launch</string>
 <key>CFBundleIconFile</key><string>icon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>2.4</string>
+<key>CFBundleShortVersionString</key><string>2.5</string>
 <key>CFBundleVersion</key><string>$BUILD</string>
 <key>CFBundleDevelopmentRegion</key><string>ko</string>
 <key>LSMinimumSystemVersion</key><string>11.0</string>
@@ -60,13 +60,16 @@ cat > "$D/사용법.txt" <<'E'
 [업데이트]  앱을 껐다 켜면 새 버전을 자동으로 받아 적용합니다. 인터넷이 없으면 쓰던 버전으로 열립니다.
 
 [만들기]
+* 대본과 녹음은 창에 끌어다 놓아도 됩니다. 한꺼번에 놓거나 폴더째 놓아도 됩니다.
 1. 대본 PDF를 올립니다. 여러 화가 들어 있어도 됩니다.
 2. 성우별 녹음을 모두 올립니다. 올리면 대사 내용을 듣고 어떤 캐릭터인지 바로 찾아 일치율을 보여 줍니다. (한 파일에 여러 캐릭터가 있어도 됩니다)
    화 번호는 파일 이름(예: 121화_민수.wav)에서 찾습니다. 못 찾으면 "몇 화인가요?"에 숫자를 넣고 확인을 누릅니다.
    대본은 그 화가 있는 쪽만 읽습니다.
 3. "분석 시작" 후 중복 / 대본에 없음 / 녹음 없음 / 확인 필요 탭을 들어 봅니다.
 4. "캐릭터별 트랙 만들기" > "캐릭터별 오디오 모두 다운로드"
-   캐릭터마다 파일이 하나씩 나옵니다. (파일 이름 예: 민수_121화.wav)
+   나레이션은 "나레이션" 칸에서 스테레오나 모노를 고릅니다. 고른 것은 다음에 켜도 남습니다.
+   캐릭터마다 파일이 하나씩 나옵니다. (파일 이름 예: 철수_121화.wav)
+   올린 파일 이름에 "성우명(성별)"이 있으면 회차_성우명(성별)_캐릭터로 만듭니다. (예: 121화_민수(남)_철수.wav)
 
 [DAW에 올리기]
 1. 프로젝트를 44.1kHz로 엽니다.

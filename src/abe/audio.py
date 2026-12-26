@@ -40,9 +40,11 @@ def load16k(path):
                                str(ASR_SR), "-f", "f32le", "-"]), np.float32)
 
 
-def save(path, x, bitrate="320k"):
+def save(path, x, bitrate="320k", mono=False):
+    if mono:                                    # 좌우 평균. 좌우가 같은 녹음이면 크기도 그대로다
+        x = x.mean(1)
     codec = ["-c:a", "libmp3lame", "-b:a", bitrate] if path.lower().endswith(".mp3") else ["-c:a", "pcm_s24le"]
-    _run([ffmpeg(), "-v", "error", "-y", "-f", "f32le", "-ar", str(SR), "-ac", "2", "-i", "-"] + codec + [path],
+    _run([ffmpeg(), "-v", "error", "-y", "-f", "f32le", "-ar", str(SR), "-ac", "1" if mono else "2", "-i", "-"] + codec + [path],
          memoryview(np.ascontiguousarray(x, np.float32)).cast("B"))
 
 

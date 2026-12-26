@@ -15,20 +15,20 @@ input[type=number]{width:76px;text-align:right;font-variant-numeric:tabular-nums
 .file b{overflow-wrap:anywhere;font-weight:600}.chip{display:inline-flex;gap:4px;align-items:center;border:1px solid var(--line);border-radius:6px;padding:2px 8px;margin:2px;font-size:13px;cursor:pointer}
 .chip:has(:checked){background:var(--acc2);border-color:var(--acc)}.gaps{display:grid;grid-template-columns:repeat(auto-fill,minmax(310px,1fr));gap:8px 26px}.gaps label{display:flex;justify-content:space-between;align-items:center}
 .ask{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:12px;padding:12px 14px;border:1px solid var(--line);border-radius:8px}.ask.need{border-color:var(--warn);background:var(--warn2)}.warn{background:var(--warn2);color:var(--warn);border-radius:8px;padding:10px 14px;margin:8px 0}
-.out{display:grid;grid-template-columns:1fr auto auto;gap:10px;align-items:center;padding:7px 0;border-top:1px solid var(--line)}.out b{font-weight:600;overflow-wrap:anywhere}.hit{font-weight:600;color:var(--acc);font-size:14px;margin:2px}.hit.low{color:var(--warn)}.tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}.tabs button[aria-pressed=true]{background:var(--acc2);border-color:var(--acc);font-weight:600}
+.out{display:grid;grid-template-columns:1fr auto auto;gap:10px;align-items:center;padding:7px 0;border-top:1px solid var(--line)}.out b{font-weight:600;overflow-wrap:anywhere}.hit{font-weight:600;color:var(--acc);font-size:14px;margin:2px}.hit.low{color:var(--warn)}#drop{position:fixed;inset:0;z-index:9;background:color-mix(in srgb,var(--bg) 82%,transparent);display:grid;place-items:center;pointer-events:none}#drop>div{border:2px dashed var(--acc);border-radius:14px;background:var(--card);color:var(--acc);font-size:22px;font-weight:600;text-align:center;padding:44px 60px}#drop p{margin:6px 0 0;font-size:14px;font-weight:400;color:var(--sub)}.tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}.tabs button[aria-pressed=true]{background:var(--acc2);border-color:var(--acc);font-weight:600}
 .line{display:grid;grid-template-columns:84px 1fr auto;gap:12px;padding:9px 0;border-top:1px solid var(--line);align-items:start}.who{font-size:13px;font-weight:600;overflow-wrap:anywhere}
 .tag{display:inline-block;background:var(--warn2);color:var(--warn);border-radius:5px;font-size:12px;padding:0 7px;margin-left:6px}.take{display:flex;gap:8px;align-items:center;font-size:13.5px;margin-top:5px;cursor:pointer}.take span{color:var(--sub)}
 .play{padding:2px 10px;font-size:13px;white-space:nowrap}.bar{position:fixed;bottom:0;left:0;right:0;background:var(--card);border-top:1px solid var(--line)}.bar>div{max-width:1120px;margin:auto;padding:12px 20px;display:flex;gap:12px;align-items:center;flex-wrap:wrap}
 progress{accent-color:var(--acc);width:220px}[hidden]{display:none!important}audio{height:36px;max-width:100%}
 @media(max-width:640px){.file{grid-template-columns:1fr auto}.line{grid-template-columns:1fr auto}.who{grid-column:1/-1}.gaps{grid-template-columns:1fr}}
-</style></head><body><main><h1>오디오북 편집기 <span id="ver" class="sub"></span></h1>
+</style></head><body><div id="drop" hidden><div>여기에 놓으세요<p>대본 PDF와 녹음 파일을 함께 놓아도 됩니다</p></div></div><main><h1>오디오북 편집기 <span id="ver" class="sub"></span></h1>
 <section><h2>1. 대본</h2><div class="row"><label class="btn">대본 PDF 선택<input type="file" id="pdf" accept=".pdf"></label><span id="pdfn" class="sub"></span></div></section>
-<section><h2>2. 인물별 녹음</h2><div class="row"><label class="btn">녹음 파일 추가<input type="file" id="aud" accept="audio/*,.wav,.mp3,.m4a,.flac,.aif,.aiff" multiple></label><span class="sub">성우별 파일을 모두 올리세요. 대사 내용을 듣고 어떤 캐릭터인지 바로 찾습니다. 한 파일에 여러 캐릭터가 있어도 됩니다.</span></div><div id="files"></div>
+<section><h2>2. 인물별 녹음</h2><div class="row"><label class="btn">녹음 파일 추가<input type="file" id="aud" accept="audio/*,.wav,.mp3,.m4a,.flac,.aif,.aiff" multiple></label><span class="sub">성우별 파일을 모두 올리세요. 창에 끌어다 놓아도 됩니다. 대사 내용을 듣고 어떤 캐릭터인지 바로 찾습니다. 한 파일에 여러 캐릭터가 있어도 됩니다.</span></div><div id="files"></div>
 <form id="epw" class="ask" hidden><label><b id="epq"></b> <input type="number" id="ep" step="1" required> 화</label><button id="epok">확인</button><span id="epn" class="sub"></span></form><p id="spk" class="sub"></p></section>
 <section><h2>3. 간격 (초)</h2><div class="gaps" id="gaps"></div><p class="row"><button id="gapreset">기본값으로</button><label>같은 문장을 여러 번 읽었으면 <select id="first"><option value="0">마지막 것</option><option value="1">첫 번째 것</option></select> 사용</label></p></section>
 <div id="warns"></div><section id="done" hidden><h2>완성</h2><p id="dinfo"></p><p class="row" id="dplay"></p><div id="dlist"></div></section>
 <section id="rev" hidden><h2>4. 확인</h2><div class="tabs" id="tabs"></div><div id="list"></div></section></main>
-<div class="bar"><div><button class="go" id="run">분석 시작</button><button class="go" id="mk" hidden>캐릭터별 트랙 만들기</button><span id="wavw" class="row" hidden><label>트랙 형식 <select id="fmt"><option value="wav">WAV 24bit (권장)</option><option value="mp3">MP3 320k</option></select></label><label><input type="checkbox" id="wav"> 마스터도 WAV로</label></span>
+<div class="bar"><div><button class="go" id="run">분석 시작</button><button class="go" id="mk" hidden>캐릭터별 트랙 만들기</button><span id="wavw" class="row" hidden><label>트랙 형식 <select id="fmt"><option value="wav">WAV 24bit (권장)</option><option value="mp3">MP3 320k</option></select></label><label>나레이션 <select id="narr"><option value="0">스테레오</option><option value="1">모노</option></select></label><label><input type="checkbox" id="wav"> 마스터도 WAV로</label></span>
 <progress id="pg" max="1" hidden></progress><span id="msg" class="sub" role="status"></span><span id="res" class="row"></span></div></div><audio id="player"></audio>
 <script>
 const $=i=>document.getElementById(i),el=(t,p={},...c)=>{const e=Object.assign(document.createElement(t),p);e.append(...c);return e};
@@ -46,21 +46,21 @@ const play=(f,s,e,b)=>playUrl(`/clip?file=${f}&s=${s}&e=${e}`,b);
 function playUrl(u,b){const a=$("player");if(cur){cur.textContent="▶ 듣기";if(cur===b){a.pause();cur=null;return}}cur=b;b.textContent="■ 정지";a.src=u;a.play();a.onended=()=>{b.textContent="▶ 듣기";cur=null}}
 const pbtn=(f,s,e)=>{const b=el("button",{className:"play",textContent:"▶ 듣기"});b.onclick=ev=>{ev.preventDefault();play(f,s,e,b)};return b};
 function draw(){if(!S)return;cur=null;$("player").pause();
-$("ver").textContent=S.ver?"버전 "+S.ver:"";$("pdfn").textContent=S.pdf?`${S.pdf} · ${S.range[0]}~${S.range[1]}화`:"여러 화가 들어 있어도 됩니다. 필요한 화만 읽습니다.";
+$("ver").textContent=S.ver?"버전 "+S.ver:"";$("pdfn").textContent=S.pdf?`${S.pdf} · ${S.range[0]}~${S.range[1]}화`:"창에 끌어다 놓아도 됩니다. 여러 화가 들어 있으면 필요한 화만 읽습니다.";
 const need=S.pdf&&S.files.length&&!S.ep;$("epw").hidden=!S.pdf||!(S.files.length||S.ep);$("epw").className="ask"+(need?" need":"");$("epq").textContent=S.ep?"편집할 화":"이 녹음은 몇 화인가요?";if(S.range){$("ep").min=S.range[0];$("ep").max=S.range[1]}$("ep").value=S.ep||"";
 const ne=[...new Set(S.files.map(f=>f.ep).filter(Boolean))];$("epn").textContent=S.ep?(S.ep_by==="name"?"파일 이름에서 찾았습니다. 다르면 고쳐 주세요.":""):ne.length>1?`파일 이름의 화 번호가 서로 다릅니다 (${ne.join(", ")}화)`:"파일 이름에서 화 번호를 찾지 못했습니다.";
 $("spk").textContent=S.ep?"이 화의 인물: "+Object.entries(S.speakers).map(([k,v])=>`${k} ${v}문장`).join(", "):"";
 $("files").replaceChildren(...S.files.map((f,i)=>{const c=el("div");for(const s of f.spk)if(f.match){const p=Math.round(100*(f.match[s]||0));c.append(el("div",{className:"hit"+(p<50?" low":""),title:"이 캐릭터의 대사 가운데 이 녹음에서 들린 비율",textContent:`${s} · 대사 ${p}% 일치`}))}
 for(const s of Object.keys(S.speakers)){if(s==="?")continue;const x=el("input",{type:"checkbox",checked:f.spk.includes(s)});x.onchange=()=>set({file:i,spk:x.checked?[...f.spk,s]:f.spk.filter(t=>t!==s)});c.append(el("label",{className:"chip"},x,s))}
 if(S.ep&&f.ep&&f.ep!==S.ep)c.append(el("span",{className:"tag",textContent:`파일 이름은 ${f.ep}화`}));if(f.quiet)c.append(el("span",{className:"tag",textContent:"소리 없음"}));else if(!f.spk.length&&S.ep)c.append(el("span",f.match||f.by==="user"?{className:"tag",textContent:"인물을 골라 주세요"}:{className:"sub",textContent:"캐릭터를 찾는 중"}));const d=el("button",{textContent:"빼기"});d.onclick=()=>set({file:i,remove:true}).then(auto);return el("div",{className:"file"},el("b",{textContent:f.name}),el("span",{className:"sub",textContent:tm(f.dur)}),c,d)}));
-$("gaps").replaceChildren(...S.gaps.map(g=>{const x=el("input",{type:"number",step:"0.01",min:0,value:g.v});x.onchange=()=>set({gaps:{[g.k]:x.value||g.d}});return el("label",{},g.name,x)}));$("first").value=S.first?1:0;
+$("gaps").replaceChildren(...S.gaps.map(g=>{const x=el("input",{type:"number",step:"0.01",min:0,value:g.v});x.onchange=()=>set({gaps:{[g.k]:x.value||g.d}});return el("label",{},g.name,x)}));$("first").value=S.first?1:0;$("narr").value=S.narr_mono?1:0;
 const ws=[...S.warn];if(bad.length)ws.push("읽지 못한 파일: "+bad.join(", "));if(S.analyzed){const m=Object.keys(S.speakers).filter(s=>s!=="?"&&!S.files.some(f=>f.spk.includes(s)));if(m.length)ws.push("녹음이 연결되지 않은 인물: "+m.join(", "))}
 $("warns").replaceChildren(...ws.map(w=>el("div",{className:"warn",textContent:w})));
 $("rev").hidden=!S.rows.length;drawList();$("run").hidden=false;$("run").textContent=S.analyzed?"다시 분석":"분석 시작";$("run").className=S.analyzed?"":"go";$("mk").hidden=$("wavw").hidden=!S.analyzed;
 $("res").replaceChildren();$("done").hidden=!S.result;if(S.result){const r=S.result,m=r.files[0],o=el("button",{className:"go",textContent:"결과 폴더 열기"});o.onclick=()=>act(()=>api("/open"));
 $("dinfo").textContent=`캐릭터별 오디오 ${r.tracks.length}개, 모두 길이 ${tm(r.dur)}로 같습니다. DAW에서 트랙마다 하나씩, 전부 같은 시작 지점에 놓으세요.`;
 $("dplay").replaceChildren("마스터 미리듣기",el("audio",{controls:true,src:"/download?play=1&f="+encodeURIComponent(m)+"&t="+Date.now()}));
-$("dlist").replaceChildren(...[...r.tracks,...r.files].map(f=>{const s=el("button",{textContent:"다운로드"});s.onclick=()=>act(()=>api("/save",{f}),"저장하는 중: "+f);const b=el("button",{className:"play",textContent:"▶ 듣기"});b.onclick=()=>playUrl("/download?play=1&f="+encodeURIComponent(f)+"&t="+Date.now(),b);return el("div",{className:"out"},el("b",{textContent:f}),f.endsWith("csv")?"":b,s)}));
+$("dlist").replaceChildren(...[...r.tracks,...r.files].map(f=>{const s=el("button",{textContent:"다운로드"});s.onclick=()=>act(()=>api("/save",{f}),"저장하는 중: "+f);const b=el("button",{className:"play",textContent:"▶ 듣기"});b.onclick=()=>playUrl("/download?play=1&f="+encodeURIComponent(f)+"&t="+Date.now(),b);return el("div",{className:"out"},el("b",{textContent:f+(r.narr_mono&&f===r.narr?" (모노)":"")}),f.endsWith("csv")?"":b,s)}));
 const a=el("button",{className:"go",textContent:"캐릭터별 오디오 모두 다운로드"});a.onclick=()=>act(()=>api("/save"),"저장하는 중");o.className="";$("res").append(a,o)}
 lock();if(need&&!busy)$("ep").focus();$("run").disabled=busy||!S.ep||!S.files.some(f=>!f.quiet)}
 function drawList(){const R=S.rows,un=R.filter(r=>r.spk==="?"),G={dup:["중복",R.filter(r=>r.takes.length>1)],ext:["대본에 없음",S.extras],mis:["녹음 없음",S.analyzed?R.filter(r=>r.status==="녹음 없음"):[]],chk:["확인 필요",R.filter(r=>["일부만 들림","소리로 추정","직접 뺌"].includes(r.status))],sfx:["효과음",R.filter(r=>r.kind==="sfx")],spk:["화자 모름",un],all:["전체 대본",R]};
@@ -77,10 +77,23 @@ if(S.analyzed&&(tab!=="all"&&tab!=="mis"||r.takes.length>1)){const opt=(v,t,b)=>
 r.takes.forEach((t,k)=>m.append(opt(k,el("span",{textContent:`${k+1}번 · 원본 ${tm(t.s)} · 문장의 ${Math.round(t.cov*100)}% · ${t.text}`}),pbtn(t.file,t.s,t.e))));
 if(r.status==="이어붙임"||(r.pick===-1))m.append(opt(-1,el("span",{textContent:"나눠 읽은 것을 이어붙임"}),el("span",{className:"row"},...r.parts.map(p=>pbtn(p.file,p.s,p.e)))));if(r.takes.length)m.append(opt(-2,el("span",{textContent:"이 문장 빼기"})))}
 return el("div",{className:"line"},el("div",{className:"who",textContent:r.spk}),m,r.parts.length===1&&r.takes.length<2?pbtn(r.parts[0].file,r.parts[0].s,r.parts[0].e):el("span"))}
-$("pdf").onchange=e=>{const f=e.target.files[0];if(f)act(()=>api("/upload?kind=pdf&name="+encodeURIComponent(f.name),f,1),"대본 읽는 중").then(auto);e.target.value=""};
-$("aud").onchange=e=>{const l=[...e.target.files];e.target.value="";if(l.length)act(async()=>{bad=[];for(const f of l){$("msg").textContent="올리는 중: "+f.name;try{await api("/upload?kind=audio&name="+encodeURIComponent(f.name),f,1)}catch{bad.push(f.name)}}
-return(await fetch("/state")).json()}).then(auto)};
-$("epw").onsubmit=e=>{e.preventDefault();set({ep:+$("ep").value}).then(auto)};$("first").onchange=e=>set({first:e.target.value==="1"});$("gapreset").onclick=()=>set({gaps:Object.fromEntries(S.gaps.map(g=>[g.k,g.d]))});
+const AUD=/\.(wav|mp3|m4a|flac|aiff?|aac|ogg|caf)$/i;
+const upPdf=f=>act(()=>api("/upload?kind=pdf&name="+encodeURIComponent(f.name),f,1),"대본 읽는 중").then(auto);
+const upAud=l=>act(async()=>{for(const f of l){$("msg").textContent="올리는 중: "+f.name;try{await api("/upload?kind=audio&name="+encodeURIComponent(f.name),f,1)}catch{bad.push(f.name)}}
+return(await fetch("/state")).json()}).then(auto);
+$("pdf").onchange=e=>{const f=e.target.files[0];if(f)upPdf(f);e.target.value=""};
+$("aud").onchange=e=>{const l=[...e.target.files];e.target.value="";bad=[];if(l.length)upAud(l)};
+// 끌어다 놓기: 대본과 녹음을 섞거나 폴더째 놓아도 나눠서 올린다
+async function walk(n){if(n.isFile)return[await new Promise((o,x)=>n.file(o,x))];const r=n.createReader(),out=[];for(;;){const l=await new Promise((o,x)=>r.readEntries(o,x));if(!l.length)return out;for(const c of l)out.push(...await walk(c))}}
+async function take(l){l=l.filter(f=>!f.name.startsWith(".")).sort((a,b)=>a.name.localeCompare(b.name,"ko",{numeric:true}));const pdf=l.filter(f=>/\.pdf$/i.test(f.name)),aud=l.filter(f=>AUD.test(f.name));
+bad=l.filter(f=>!pdf.includes(f)&&!aud.includes(f)).concat(pdf.slice(1)).map(f=>f.name);if(pdf[0])await upPdf(pdf[0]);if(aud.length)await upAud(aud);if(!pdf[0]&&!aud.length)draw()}
+let over=0;const files=e=>e.dataTransfer&&[...e.dataTransfer.types].includes("Files"),shade=()=>{$("drop").hidden=!over};
+addEventListener("dragenter",e=>{if(files(e)){e.preventDefault();over++;shade()}});addEventListener("dragleave",e=>{if(files(e)){over=Math.max(0,over-1);shade()}});
+addEventListener("dragover",e=>{if(files(e)){e.preventDefault();e.dataTransfer.dropEffect="copy"}});
+addEventListener("drop",async e=>{if(!files(e))return;e.preventDefault();over=0;shade();const t=e.dataTransfer,n=[...t.items].map(i=>i.webkitGetAsEntry&&i.webkitGetAsEntry()),l=[...t.files];
+let got=l;if(n.some(x=>x&&x.isDirectory))try{got=(await Promise.all(n.filter(Boolean).map(walk))).flat()}catch{$("msg").textContent="폴더를 읽지 못했습니다. 안에 있는 파일을 골라 놓아 주세요.";return}
+take(got)});
+$("epw").onsubmit=e=>{e.preventDefault();set({ep:+$("ep").value}).then(auto)};$("narr").onchange=e=>set({narr_mono:e.target.value==="1"});$("first").onchange=e=>set({first:e.target.value==="1"});$("gapreset").onclick=()=>set({gaps:Object.fromEntries(S.gaps.map(g=>[g.k,g.d]))});
 $("run").onclick=()=>{tab="dup";act(()=>api("/analyze"))};$("mk").onclick=()=>act(()=>api("/render",{wav:$("wav").checked,fmt:$("fmt").value}));
 act(async()=>(await fetch("/state")).json());
 </script></body></html>
