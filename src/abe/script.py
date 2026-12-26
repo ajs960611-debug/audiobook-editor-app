@@ -30,6 +30,8 @@ class Book:
         if not first:
             raise ValueError("대본에서 '@제목 000화' 표시를 찾지 못했습니다.")
         self.first, self.last = first, last          # (화, 쪽)
+        m = re.search(r"@\s*([^\r\n@]*?)\s*\d+\s*화", self.text(first[1]))
+        self.title = unicodedata.normalize("NFC", re.sub(r"\s+", " ", m[1])).strip() if m else ""
 
     def text(self, i):
         if i not in self._t:                         # 앞뒤 몇 쪽을 묶어서 읽는다

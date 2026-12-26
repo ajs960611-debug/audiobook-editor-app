@@ -1,5 +1,5 @@
 """작업 하나의 상태: 대본, 녹음, 선택, 결과."""
-import os, re, csv, json, shutil, unicodedata
+import os, re, csv, json, time, shutil, hashlib, difflib, unicodedata
 import numpy as np
 from . import script as SC, audio, match, build
 
@@ -14,9 +14,17 @@ def actor(name):
     return f"{m[1]}({m[2]})" if m else None
 
 
+class OtherBook(ValueError):
+    """프로젝트의 책과 제목이 다른 대본"""
+
+
 class Project:
-    def __init__(self, work, out):
-        self.work, self.out = work, out
+    """책 하나. home 폴더에 대본(수정본 포함), 인물, 설정을 남긴다. 녹음은 무거워서 작업하는 동안만 둔다."""
+
+    def __init__(self, work, out, home=None):
+        self.work, self.out, self.home = work, out, home
+        self.name, self.title, self.versions, self.cast, self.last = "", "", [], {}, (False, "wav")
+        self._diff = {}
         shutil.rmtree(os.path.join(work, "files"), ignore_errors=True)
         os.makedirs(os.path.join(work, "files"))
         self.book = self.pdf_name = self.ep = self.ep_by = None
@@ -30,20 +38,127 @@ class Project:
         except (OSError, ValueError, AttributeError):
             self.narr_mono = False
         self.reset()
+        if home:
+            self.load()
+
+    # ---- 저장
+    def load(self):
+        with open(os.path.join(self.home, "project.json"), encoding="utf-8") as f:
+            d = json.load(f)
+        self.name, self.title = d["name"], d.get("title", "")
+        self.versions, self.cast = d.get("versions", []), d.get("cast", {})
+        self.gaps.update({k: float(v) for k, v in d.get("gaps", {}).items() if k in self.gaps})
+        self.first, self.narr_mono = d.get("first") is True, d.get("narr_mono", self.narr_mono) is True
+        if self.versions:
+            p = os.path.join(self.home, self.versions[-1]["file"])
+            if os.path.exists(p):
+                self.book, self.pdf_name = SC.Book(p), self.versions[-1]["name"]
+
+    def save(self):
+        if not self.home:
+            return
+        p = os.path.join(self.home, "project.json")
+        d = dict(name=self.name, title=self.title, versions=self.versions, cast=self.cast, gaps=self.gaps,
+                 first=self.first, narr_mono=self.narr_mono, opened=time.time(),
+                 range=[self.book.first[0], self.book.last[0]] if self.book else None)
+        with open(p + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False, indent=1)
+        os.replace(p + ".tmp", p)
+
+    def keep_script(self, path, name, book):
+        """올린 대본을 프로젝트에 남긴다. 이미 대본이 있으면 수정본으로 쌓는다."""
+        with open(path, "rb") as f:
+            sha = hashlib.sha256(f.read()).hexdigest()
+        if not (self.versions and self.versions[-1]["sha"] == sha
+                and os.path.exists(os.path.join(self.home, self.versions[-1]["file"]))):
+            f = f"대본{len(self.versions) + 1}.pdf"
+            shutil.copyfile(path, os.path.join(self.home, f))
+            self.versions.append(dict(file=f, name=name, sha=sha, title=book.title, at=time.strftime("%Y-%m-%d %H:%M")))
+        self.versions[-1]["name"] = name
+        self.title = book.title or self.title
+        self._diff = {}
+        return SC.Book(os.path.join(self.home, self.versions[-1]["file"]))
+
+    def changes(self):
+        """바로 앞 대본과 견줘 이 화에서 바뀐 곳 [{was, now, page}]"""
+        v = self.versions
+        if not self.ep or len(v) < 2 or v[-1].get("title") != v[-2].get("title"):
+            return []
+        if self.ep not in self._diff:
+            out = []
+            try:
+                old = SC.Book(os.path.join(self.home, v[-2]["file"]))
+                old = SC.parse(old, self.ep) if old.has(self.ep) else []
+            except (OSError, ValueError):
+                old = []
+            if old:
+                key = lambda u: (u["spk"], re.sub(r"\s", "", u["t"]))
+                new = self.script
+                line = lambda u: dict(spk=u["spk"], t=u["t"])
+                for op, a, b, c, d in difflib.SequenceMatcher(None, [key(u) for u in old], [key(u) for u in new], False).get_opcodes():
+                    if op != "equal":
+                        out.append(dict(was=[line(u) for u in old[a:b]], now=[line(u) for u in new[c:d]],
+                                        page=(new[c:d] or old[a:b])[0]["page"]))
+            self._diff[self.ep] = out
+        return self._diff[self.ep]
+
+    def meet(self):
+        """이 화의 인물과 성우를 프로젝트 인물표에 적는다. 성우가 지난 화와 다르면 알린다."""
+        for s in self.speakers():
+            if s != "?":
+                c = self.cast.setdefault(base(s), dict(eps=[], actors={}))
+                if self.ep not in c["eps"]:
+                    c["eps"] = sorted(c["eps"] + [self.ep])
+        here = {base(s) for s in self.speakers()}
+        for s, c in list(self.cast.items()):    # 수정본에서 빠졌거나 이름이 고쳐진 인물
+            if s not in here and self.ep in c["eps"]:
+                c["eps"].remove(self.ep)
+                c["actors"] = {a: q for a, eps in c["actors"].items() if (q := [e for e in eps if e != self.ep])}
+                if not c["eps"]:
+                    del self.cast[s]
+        if self.analyzed:
+            now = {}
+            for f in self.files:
+                a = actor(f["name"])
+                for s in f["spk"] if a else []:
+                    now.setdefault(base(s), set()).add(a)
+            for s, who in now.items():
+                acts = self.cast.setdefault(s, dict(eps=[self.ep], actors={}))["actors"]
+                past = {a for a, eps in acts.items() if set(eps) - {self.ep}}
+                if past and not past & who:
+                    self.warn.append(f"‘{s}’의 성우가 다른 화와 다릅니다. 다른 화: {', '.join(sorted(past))} / 이번: {', '.join(sorted(who))}")
+                for a in list(acts):            # 이 화를 다시 분석한 것이면 새로 적는다
+                    acts[a] = [e for e in acts[a] if e != self.ep]
+                    if not acts[a]:
+                        del acts[a]
+                for a in who:
+                    acts[a] = sorted(set(acts.get(a, [])) | {self.ep})
+        self.save()
 
     def reset(self):
         self.takes, self.extras, self.warn, self.chosen, self.keep = {}, [], [], {}, {}
         self.analyzed, self.result = False, None
 
     # ---- 입력
-    def set_pdf(self, path, name):
-        self.book, self.pdf_name = SC.Book(path), name
+    def set_pdf(self, path, name, force=False):
+        book, ep, by = SC.Book(path), self.ep, self.ep_by
+        if self.home:
+            if self.versions and not force and book.title and self.title and book.title != self.title:
+                raise OtherBook(f"이 프로젝트의 책은 ‘{self.title}’인데, 올린 대본은 ‘{book.title}’입니다.")
+            book = self.keep_script(path, name, book)
+        self.book, self.pdf_name = book, name
         self.script, self.ep, self.ep_by = [], None, None
         self.sfx, self.sfx_names = {}, {}
         self.reset()
+        self.save()
         for f in self.files:
-            f["spk"], f["by"], f["match"] = [], None, None
-        self.find_ep()
+            f["match"] = None
+            if f["by"] != "user":
+                f["spk"] = []
+        if ep and book.has(ep):                 # 수정본: 하던 화와 직접 고른 인물을 그대로 둔다
+            self.set_ep(ep, by, keep=True)
+        else:
+            self.find_ep()
 
     def find_ep(self):
         """녹음 파일 이름에서 화 번호를 찾는다. 직접 입력한 번호는 바꾸지 않는다."""
@@ -57,7 +172,7 @@ class Project:
             self.script, self.ep, self.ep_by = [], None, None
             self.reset()
 
-    def set_ep(self, ep, by="user"):
+    def set_ep(self, ep, by="user", keep=False):
         if not self.book:
             raise ValueError("대본 PDF를 먼저 올려 주세요.")
         ep = int(ep)
@@ -65,8 +180,13 @@ class Project:
         self.sfx, self.sfx_names = {}, {}
         self.reset()
         for f in self.files:
-            f["by"] = f["match"] = None
+            f["match"] = None
+            if keep and f["by"] == "user":
+                f["spk"] = [s for s in f["spk"] if s in self.speakers()]
+            if not (keep and f["by"] == "user" and f["spk"]):
+                f["by"] = None
         self.relink()
+        self.meet()
 
     def by_name(self):
         """파일 이름으로 어림잡은 인물. 여러 파일에 똑같이 든 이름은 작품 제목으로 보고 뺀다."""
@@ -118,7 +238,8 @@ class Project:
     def set_narr_mono(self, on):
         self.narr_mono, self.result = bool(on), None
         with open(self.prefs, "w", encoding="utf-8") as f:
-            json.dump(dict(narr_mono=self.narr_mono), f)
+            json.dump(dict(narr_mono=self.narr_mono), f)    # 새 프로젝트의 처음 값
+        self.save()
 
     def set_speaker(self, sid, spk):
         self.script[sid]["spk"] = spk
@@ -191,6 +312,7 @@ class Project:
             self.warn.append(f"글자로 인식되지 않은 소리 {n}개를 빼 두었습니다. 웃음이나 감탄사 연기일 수 있으니 ‘대본에 없음’에서 들어 보세요.")
         self.keep = {x["id"]: x["keep"] for x in self.extras}
         self.analyzed = True
+        self.meet()
 
     def link(self, recs):
         """녹음 내용을 화 전체 대사와 견줘 파일마다 들어 있는 캐릭터를 찾는다. 한 파일에 여러 명이어도 된다.
@@ -219,6 +341,10 @@ class Project:
                 f["spk"] = hit
             else:                               # 들어서 못 찾으면 파일 이름을 따른다
                 f["spk"] = names[fi]
+                a = actor(f["name"])
+                if not f["spk"] and a and len(res[fi]["heard"]) < 20:   # 웃음처럼 글자가 거의 없으면 이 성우가 맡아 온 인물
+                    f["spk"] = [s for s in self.speakers() if a in self.cast.get(base(s), {}).get("actors", {})
+                                and best.get(s, 0) < .3 * max(1, tot.get(s, 0))]
             if not f["spk"]:
                 lost.append(res[fi]["heard"])
                 self.warn.append(f"‘{f['name']}’에서 캐릭터를 찾지 못했습니다. 화 번호를 확인하거나 인물을 직접 골라 주세요.")
@@ -279,6 +405,7 @@ class Project:
             raise ValueError("배치할 소리가 없습니다. 먼저 분석을 실행하세요.")
         place, n, rows = build.render(self.script, clips, self.gaps, self.sfx, get)
         fmt = "mp3" if fmt == "mp3" else "wav"
+        self.last = (wav, fmt)
         folder = f"{self.ep}화"
         d = os.path.join(self.out, folder)
         os.makedirs(d, exist_ok=True)
@@ -331,6 +458,11 @@ class Project:
                            dur=n / audio.SR, placed=rows)
         return self.result
 
+    def missing(self):
+        """만든 파일이 옮겨지거나 지워졌는지"""
+        r = self.result
+        return bool(r) and not all(os.path.exists(os.path.join(self.out, r["folder"], f)) for f in r["tracks"] + r["files"])
+
     def rows(self):
         out = []
         for u in self.script:
@@ -352,10 +484,14 @@ class Project:
         for u in self.script:
             if u["kind"] in ("narr", "dlg", "title"):
                 n[u["spk"]] = n.get(u["spk"], 0) + 1
-        return dict(pdf=self.pdf_name, ver=os.environ.get("ABE_BUILD", ""), ep=self.ep, ep_by=self.ep_by,
+        fresh = [s for s in dict.fromkeys(base(s) for s in self.speakers() if s != "?")
+                 if set(self.cast.get(s, {}).get("eps", [])) <= {self.ep}] \
+            if any(set(c["eps"]) - {self.ep} for c in self.cast.values()) else []
+        return dict(name=self.name, title=self.title, cast=self.cast, fresh=fresh, changes=self.changes(),
+                    versions=[dict(name=v["name"], at=v["at"]) for v in self.versions], pdf=self.pdf_name, ver=os.environ.get("ABE_BUILD", ""), ep=self.ep, ep_by=self.ep_by,
                     range=[self.book.first[0], self.book.last[0]] if self.book else None, speakers=n, first=self.first, narr_mono=self.narr_mono, analyzed=self.analyzed,
                     files=[dict(name=f["name"], dur=f["dur"], spk=f["spk"], quiet=f["quiet"], by=f["by"], match=f["match"],
                                 ep=SC.episode_in_name(f["name"], self.book) if self.book else None) for f in self.files],
                     gaps=[dict(k=k, name=v[1], v=self.gaps[k], d=v[0]) for k, v in build.GAPS.items()],
                     rows=self.rows(), extras=[dict(x, keep=self.keep.get(x["id"], False)) for x in self.extras],
-                    warn=self.warn, result=self.result and {k: v for k, v in self.result.items() if k != "placed"})
+                    warn=self.warn, result=self.result and {k: v for k, v in self.result.items() if k != "placed"} | dict(missing=self.missing()))

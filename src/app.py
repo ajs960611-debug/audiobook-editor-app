@@ -1,5 +1,5 @@
 """오디오북 편집기: python app.py -> 브라우저 화면이 열립니다. 모든 처리는 이 컴퓨터 안에서만 합니다."""
-import io, json, os, re, shutil, subprocess, sys, threading, traceback, wave, webbrowser
+import io, json, os, re, secrets, shutil, subprocess, sys, threading, traceback, unicodedata, wave, webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, quote
 import numpy as np
@@ -7,20 +7,25 @@ import numpy as np
 HOME = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HOME)
 from abe import audio  # noqa: E402
-from abe.project import Project  # noqa: E402
+from abe.project import Project, OtherBook  # noqa: E402
+from abe.script import Book  # noqa: E402
 
 DATA = os.environ.get("ABE_DATA") or HOME
 OUT = os.environ.get("ABE_OUT") or os.path.join(HOME, "결과")
-P = Project(os.path.join(DATA, "작업"), OUT)
+WORK, BOOKS = os.path.join(DATA, "작업"), os.path.join(DATA, "프로젝트")
+P = None                                        # 열려 있는 프로젝트
+shutil.rmtree(os.path.join(WORK, "files"), ignore_errors=True)
+os.makedirs(os.path.join(WORK, "files"))
+os.makedirs(BOOKS, exist_ok=True)
 LOCK = threading.RLock()
-JOB = dict(run=False, f=0, msg="", err="", n=0)
+JOB = dict(run=False, f=0, msg="", err="", note="", n=0)
 
 
 def start(fn, msg):
     with LOCK:
         if JOB["run"]:
             raise ValueError("이미 작업이 진행 중입니다.")
-        JOB.update(run=True, f=0, msg=msg, err="", n=JOB["n"] + 1)
+        JOB.update(run=True, f=0, msg=msg, err="", note="", n=JOB["n"] + 1)
 
     def go():
         try:
@@ -43,10 +48,93 @@ def open_folder(p):
             raise ValueError("폴더를 직접 열어 주세요: " + p)
 
 
+def safe(name):
+    return re.sub(r"\s+", " ", re.sub(r'[/\\:*?"<>|\x00-\x1f]+', " ", unicodedata.normalize("NFC", name))).strip(" .")[:60]
+
+
+def books():
+    """프로젝트 목록, 최근에 연 것부터"""
+    out = []
+    for i in os.listdir(BOOKS):
+        try:
+            with open(os.path.join(BOOKS, i, "project.json"), encoding="utf-8") as f:
+                d = json.load(f)
+            v, cast = d.get("versions", []), d.get("cast", {})
+            out.append(dict(id=i, name=d["name"], title=d.get("title", ""), range=d.get("range"), people=len(cast),
+                            pdf=v[-1]["name"] if v else None, versions=len(v), opened=d.get("opened", 0),
+                            eps=sorted({e for c in cast.values() for a in c["actors"].values() for e in a})))
+        except (OSError, ValueError, KeyError):
+            continue
+    return sorted(out, key=lambda b: -b["opened"])
+
+
+def book_name(name, but=None):
+    name = safe(name)
+    if not name:
+        raise ValueError("프로젝트 이름을 넣어 주세요.")
+    if any(b["id"] != but and safe(b["name"]).casefold() == name.casefold() for b in books()):
+        raise ValueError(f"‘{name}’ 프로젝트가 이미 있습니다.")
+    return name
+
+
+def open_book(i):
+    global P
+    if i not in [b["id"] for b in books()]:
+        raise ValueError("프로젝트를 찾지 못했습니다.")
+    home = os.path.join(BOOKS, i)
+    with open(os.path.join(home, "project.json"), encoding="utf-8") as f:
+        name = json.load(f)["name"]
+    P = Project(WORK, os.path.join(OUT, safe(name)), home)
+    P.save()                                    # 연 시각
+
+
+def new_book(name):
+    name, i = book_name(name), secrets.token_hex(4)
+    os.makedirs(os.path.join(BOOKS, i))
+    with open(os.path.join(BOOKS, i, "project.json"), "w", encoding="utf-8") as f:
+        json.dump(dict(name=name), f, ensure_ascii=False)
+    open_book(i)
+
+
+def book_for(path, name):
+    """첫 화면에 놓은 대본: 같은 책의 프로젝트가 있으면 열고, 없으면 책 제목으로 만든다."""
+    t = Book(path).title or safe(re.split(r"[(\[]", os.path.splitext(name)[0])[0]) or "새 책"
+    have = next((b["id"] for b in books() if t in (b["title"], b["name"])), None)
+    open_book(have) if have else new_book(t)
+
+
+def edit_book(d):
+    global P
+    if "new" in d:
+        new_book(d["new"])
+    elif "open" in d:
+        if not P or os.path.basename(P.home) != d["open"]:     # 이미 열려 있으면 올린 녹음을 그대로 둔다
+            open_book(d["open"])
+    elif "close" in d:
+        P = None
+        shutil.rmtree(os.path.join(WORK, "files"), ignore_errors=True)
+        os.makedirs(os.path.join(WORK, "files"))
+    elif "rename" in d and P:
+        name = book_name(d["rename"], os.path.basename(P.home))
+        new = os.path.join(OUT, safe(name))
+        if os.path.isdir(P.out) and not os.path.exists(new):
+            os.rename(P.out, new)
+        P.name, P.out = name, new
+        P.save()
+    elif "remove" in d and d["remove"] in [b["id"] for b in books()] and not P:
+        bin_ = os.path.join(DATA, "지운 프로젝트")    # 바로 없애지 않고 옮겨 둔다
+        os.makedirs(bin_, exist_ok=True)
+        os.rename(os.path.join(BOOKS, d["remove"]), os.path.join(bin_, d["remove"]))
+
+
+def state():
+    if not P:
+        return dict(project=None, ver=os.environ.get("ABE_BUILD", ""), projects=books(), job=JOB)
+    return dict(P.state(), project=os.path.basename(P.home), job=JOB)
+
+
 def save_copy(names, folder=None):
     """만든 파일을 다운로드 폴더에 복사한다. 이미 있는 파일은 덮어쓰지 않는다."""
-    if not P.result or not names or not all(n in P.result["tracks"] + P.result["files"] for n in names):
-        raise ValueError("파일이 없습니다. 트랙을 다시 만들어 주세요.")
     dst = os.environ.get("ABE_DOWNLOADS") or os.path.join(os.path.expanduser("~"), "Downloads")
 
     def free(path):
@@ -61,7 +149,7 @@ def save_copy(names, folder=None):
     os.makedirs(dst, exist_ok=True)
     for n in names:
         last = free(os.path.join(dst, n))
-        shutil.copyfile(os.path.join(OUT, P.result["folder"], n), last)
+        shutil.copyfile(os.path.join(P.out, P.result["folder"], n), last)
     return os.path.basename(dst if folder else last)
 
 
@@ -125,9 +213,11 @@ class H(BaseHTTPRequestHandler):
                 with open(os.path.join(HOME, "abe", "ui.html"), "rb") as f:
                     return self.send(f.read(), "text/html; charset=utf-8")
             if u.path == "/state":
-                return self.send(dict(P.state(), job=JOB))
+                return self.send(state())
             if u.path == "/job":
                 return self.send(JOB)
+            if not P:
+                raise ValueError("프로젝트를 먼저 열어 주세요.")
             if u.path == "/clip":
                 f = P.files[int(q["file"])]
                 x = audio.open_pcm(f["pcm"])
@@ -142,7 +232,7 @@ class H(BaseHTTPRequestHandler):
                 n = q["f"]
                 if not P.result or n not in P.result["files"] + P.result["tracks"]:
                     raise ValueError("파일이 없습니다.")
-                return self.send_file(os.path.join(OUT, P.result["folder"], n), n, q.get("play"))
+                return self.send_file(os.path.join(P.out, P.result["folder"], n), n, q.get("play"))
             self.send(dict(error="없는 주소"), code=404)
         except Exception as e:
             self.send(dict(error=str(e)), code=400)
@@ -155,12 +245,13 @@ class H(BaseHTTPRequestHandler):
         if not self.local() or self.headers.get("X-ABE") != "1":
             self.close_connection = True
             return self.send(dict(error="거부"), code=403)
+        path = None
         try:
             if u.path == "/upload":
                 name = os.path.basename(q["name"].replace("\\", "/"))
                 ext = re.sub(r"[^A-Za-z0-9.]", "", os.path.splitext(name)[1])[:8]
                 k = 0
-                while os.path.exists(path := os.path.join(P.work, "files", f"{q['kind']}{k}{ext}")):
+                while os.path.exists(path := os.path.join(WORK, "files", f"{q['kind']}{k}{ext}")):
                     k += 1
                 with open(path, "wb") as o:
                     left = n
@@ -172,16 +263,29 @@ class H(BaseHTTPRequestHandler):
                         left -= len(b)
                 with LOCK:
                     self.idle()
-                    if q["kind"] == "pdf":
-                        P.set_pdf(path, name)
+                    if not P:
+                        if q["kind"] != "pdf":
+                            raise ValueError("프로젝트를 먼저 만들거나 열어 주세요.")
+                        tmp = os.path.join(WORK, "new.pdf")     # 프로젝트를 열면 files 폴더가 비워진다
+                        os.replace(path, tmp)
+                        book_for(tmp, name)
+                        P.set_pdf(tmp, name)
+                    elif q["kind"] == "pdf":
+                        P.set_pdf(path, name, bool(q.get("force")))
                     elif q["kind"] == "sfx":
                         P.add_sfx(int(q["id"]), path, name)
                     else:
                         P.add_audio(path, name)
-                return self.send(P.state())
+                    path = None
+                return self.send(state())
             d = json.loads(self.rfile.read(n) or b"{}")
             with LOCK:
                 self.idle()
+                if u.path == "/project":
+                    edit_book(d)
+                    return self.send(state())
+                if not P:
+                    raise ValueError("프로젝트를 먼저 만들거나 열어 주세요.")
                 if u.path == "/analyze":
                     if not P.files:
                         raise ValueError("녹음 파일을 올려 주세요.")
@@ -193,22 +297,38 @@ class H(BaseHTTPRequestHandler):
                 elif u.path == "/open":
                     if not P.result:
                         raise ValueError("먼저 트랙을 만들어 주세요.")
-                    open_folder(os.path.join(OUT, P.result["folder"]))
+                    if not os.path.isdir(os.path.join(P.out, P.result["folder"])):
+                        raise ValueError("결과 폴더가 옮겨지거나 지워졌습니다. 다운로드를 누르면 다시 만듭니다.")
+                    open_folder(os.path.join(P.out, P.result["folder"]))
                 elif u.path == "/save":
-                    if d.get("f"):
-                        note = save_copy([d["f"]])
-                    else:
-                        note = save_copy(P.result and P.result["tracks"], f"{P.ep}화 캐릭터별 오디오")
-                    return self.send(dict(P.state(), job=JOB, note=f"다운로드 폴더에 저장했습니다: {note}"))
+                    if not P.result or (d.get("f") and d["f"] not in P.result["tracks"] + P.result["files"]):
+                        raise ValueError("파일이 없습니다. 트랙을 다시 만들어 주세요.")
+
+                    def copy():
+                        n = save_copy([d["f"]]) if d.get("f") else \
+                            save_copy(P.result["tracks"], f"{safe(P.name)} {P.ep}화 캐릭터별 오디오")
+                        return f"다운로드 폴더에 저장했습니다: {n}"
+                    if not P.missing():
+                        return self.send(dict(state(), note=copy()))
+
+                    def again(pr):              # 결과 폴더에서 파일이 사라졌으면 다시 만들어 저장한다
+                        P.render(*P.last, pr)
+                        JOB["note"] = copy()
+                    start(again, "결과 파일이 옮겨지거나 지워져 다시 만드는 중")
                 elif u.path == "/set":
                     self.apply(d)
                 else:
                     return self.send(dict(error="없는 주소"), code=404)
-            self.send(dict(P.state(), job=JOB))
+            self.send(state())
+        except OtherBook as e:
+            self.send(dict(error=str(e), ask=True), code=400)
         except Exception as e:
             traceback.print_exc()
             self.close_connection = True
             self.send(dict(error=str(e)), code=400)
+        finally:
+            if path and os.path.exists(path):   # 받아들이지 못한 파일
+                os.remove(path)
 
     def idle(self):
         if JOB["run"]:
@@ -242,6 +362,7 @@ class H(BaseHTTPRequestHandler):
             P.sfx.pop(int(d["nosfx"]), None)
             P.sfx_names.pop(int(d["nosfx"]), None)
         P.result = None
+        P.save()
 
 
 def server():

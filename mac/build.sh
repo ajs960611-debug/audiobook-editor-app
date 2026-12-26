@@ -18,7 +18,7 @@ cat > "$A/Info.plist" <<E
 <key>CFBundleExecutable</key><string>launch</string>
 <key>CFBundleIconFile</key><string>icon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>2.5</string>
+<key>CFBundleShortVersionString</key><string>3.0</string>
 <key>CFBundleVersion</key><string>$BUILD</string>
 <key>CFBundleDevelopmentRegion</key><string>ko</string>
 <key>LSMinimumSystemVersion</key><string>11.0</string>
@@ -60,6 +60,8 @@ cat > "$D/사용법.txt" <<'E'
 [업데이트]  앱을 껐다 켜면 새 버전을 자동으로 받아 적용합니다. 인터넷이 없으면 쓰던 버전으로 열립니다.
 
 [만들기]
+0. 처음 열면 책 이름으로 프로젝트를 만들거나, 대본 PDF를 창에 끌어다 놓습니다. 다음부터는 목록에서 엽니다.
+   같은 책의 대본을 다시 올리면 수정본으로 보고, 바뀐 곳을 보여 줍니다. 녹음은 앱을 끄거나 프로젝트를 나가면 비워집니다.
 * 대본과 녹음은 창에 끌어다 놓아도 됩니다. 한꺼번에 놓거나 폴더째 놓아도 됩니다.
 1. 대본 PDF를 올립니다. 여러 화가 들어 있어도 됩니다.
 2. 성우별 녹음을 모두 올립니다. 올리면 대사 내용을 듣고 어떤 캐릭터인지 바로 찾아 일치율을 보여 줍니다. (한 파일에 여러 캐릭터가 있어도 됩니다)
@@ -77,7 +79,7 @@ cat > "$D/사용법.txt" <<'E'
    리퍼: 모두 선택해 0초에 끌어다 놓고 "Separate tracks"를 고릅니다.
 3. "마스터"는 확인용입니다. 같이 재생하면 소리가 겹치니 음소거하세요.
 
-[결과 위치]  홈 폴더 > 오디오북편집기 결과 > 121화
+[결과 위치]  홈 폴더 > 오디오북편집기 결과 > 책 이름 > 121화
 [지우기]  바탕화면의 앱과, 홈 폴더의 라이브러리 > Application Support > AudiobookEditor 폴더를 지웁니다.
 
 음성인식: SenseVoice / sherpa-onnx. 모델 이용 조건: https://github.com/modelscope/FunASR#license
