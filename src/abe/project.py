@@ -35,9 +35,9 @@ class Project:
         try:                                    # 다음에 켜도 고른 대로
             with open(self.prefs, encoding="utf-8") as f:
                 d = json.load(f)
-                self.narr_mono, self.cast_mono = d.get("narr_mono") is True, d.get("cast_mono") is True
+                self.narr_mono, self.cast_mono = d.get("narr_mono", True) is True, d.get("cast_mono", True) is True
         except (OSError, ValueError, AttributeError):
-            self.narr_mono = self.cast_mono = False
+            self.narr_mono = self.cast_mono = True
         self.reset()
         if home:
             self.load()
