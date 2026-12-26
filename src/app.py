@@ -145,7 +145,7 @@ def state():
     return dict(P.state(), project=os.path.basename(P.home), job=JOB)
 
 
-def save_copy(names, folder=None):
+def save_copy(names, folder=None, src=None):
     """만든 파일을 다운로드 폴더에 복사한다. 이미 있는 파일은 덮어쓰지 않는다."""
     dst = os.environ.get("ABE_DOWNLOADS") or os.path.join(os.path.expanduser("~"), "Downloads")
 
@@ -161,7 +161,7 @@ def save_copy(names, folder=None):
     os.makedirs(dst, exist_ok=True)
     for n in names:
         last = free(os.path.join(dst, n))
-        shutil.copyfile(os.path.join(P.out, P.result["folder"], n), last)
+        shutil.copyfile(os.path.join(src or os.path.join(P.out, P.result["folder"]), n), last)
     return os.path.basename(dst if folder else last)
 
 
@@ -351,6 +351,12 @@ class H(BaseHTTPRequestHandler):
                         P.render(*P.last, pr)
                         JOB["note"] = copy()
                     start(again, "결과 파일이 옮겨지거나 지워져 다시 만드는 중")
+                elif u.path == "/review":           # 트랙을 만들기 전에도 검수표만 받을 수 있게
+                    if not P.analyzed:
+                        raise ValueError("먼저 분석을 실행하세요.")
+                    n = f"검수표_{P.ep}화.pdf"
+                    P.write_review(os.path.join(WORK, "files", n))
+                    return self.send(dict(state(), note="다운로드 폴더에 저장했습니다: " + save_copy([n], src=os.path.join(WORK, "files"))))
                 elif u.path == "/set":
                     self.apply(d)
                 else:
@@ -393,7 +399,12 @@ class H(BaseHTTPRequestHandler):
                 setattr(P, k, bool(d[k]))
         if "decide" in d:                       # {열쇠: keep/fix}. 고른 것만 적고 만든 결과는 그대로 둔다
             P.decide.update({str(k): v for k, v in d["decide"].items() if v in ("keep", "fix")})
+            P.sheets()
             return
+        if "number" in d:                       # 순번과 표는 소리를 바꾸지 않으므로 만든 결과를 버리지 않는다
+            return P.set_no(int(d["number"]), d.get("no"))
+        if "table" in d or "review" in d:
+            return P.set_sheets(d.get("table"), d.get("review"))
         if "pause" in d:
             (P.uncut.discard if d["on"] else P.uncut.add)(str(d["pause"]))
         if "narr_mono" in d or "cast_mono" in d:

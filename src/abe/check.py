@@ -118,7 +118,7 @@ def misread(items, names, progress=lambda f: None):
     names = sorted({n for n in names if len(n) >= 2}, key=len, reverse=True)
     todo, seen, bad = [], {}, {}
     for key, text, heard, pcm, s, e in items:
-        t = plain(text)
+        t, heard = plain(text), plain(heard)    # '3보'와 '삼 보'처럼 적는 법만 다른 것은 같은 말이다. 띄어쓰기는 견주지 않는다
         ds = diff(t, heard)
         for w in {_stem(t, m.start())[0] for m in re.finditer(r"[가-힣]{2,}", t)} - {""}:
             seen[w] = seen.get(w, 0) + 1
@@ -138,7 +138,7 @@ def misread(items, names, progress=lambda f: None):
     todo = [x for x in todo if x[7]]
     for k, (key, text, t, heard, pcm, s, e, ds) in enumerate(todo):
         progress(k / len(todo))
-        more = [diff(t, _hear(pcm, s, e, v)) for v in (.92, 1.08)]
+        more = [diff(t, plain(_hear(pcm, s, e, v))) for v in (.92, 1.08)]
         for d in ds:
             same = [next((q for q in m if q[0] <= d[1] and q[1] >= d[0]), None) for m in more]
             if not all(same) or min([d[4]] + [q[4] for q in same]) < LEAST:
@@ -148,6 +148,10 @@ def misread(items, names, progress=lambda f: None):
                 bit = t[a:b] or t[max(0, a - 3):a]
                 p = text.find(bit) if bit else -1
                 a, b = (p, p + len(bit)) if p >= 0 else (0, len(text))
+            if a == b:                          # 말이 덧붙은 곳은 그 어절을 짚는다. 어절 사이면 양쪽 모두
+                a = text.rfind(" ", 0, max(0, a - 1)) + 1 if a and text[a - 1] == " " else text.rfind(" ", 0, a) + 1
+                b = text.find(" ", b)
+                b = b if b > 0 else len(text)
             u = heard.rfind(" ", 0, d[2]) + 1 if d[2] else 0
             v = heard.find(" ", max(d[3], d[2] + 1))
             out.setdefault(key, []).append(dict(a=a, b=b, heard=heard[u:v if v > 0 else len(heard)].strip()))
