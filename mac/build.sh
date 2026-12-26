@@ -1,0 +1,86 @@
+#!/bin/bash
+# 맥 앱 묶음과 업데이트 파일을 만든다. 새 버전을 낼 때: src/BUILD 숫자를 올리고 실행한 뒤 update/ 를 커밋한다.
+set -e
+R="$(cd "$(dirname "$0")/.." && pwd)"; BUILD="$(cat "$R/src/BUILD")"
+URL=https://raw.githubusercontent.com/ajs960611-debug/audiobook-editor-app/main/update
+D="$R/dist/오디오북편집기_맥설치"; A="$D/오디오북 편집기.app/Contents"
+rm -rf "$R/dist"; mkdir -p "$A/MacOS" "$A/Resources/src/abe"
+cp "$R/mac/icon.icns" "$A/Resources/"; cp "$R"/src/{app.py,desktop.py,setup.sh,requirements.txt,BUILD} "$A/Resources/src/"; cp "$R"/src/abe/*.py "$R/src/abe/ui.html" "$A/Resources/src/abe/"
+cp "$R/mac/update.sh" "$A/Resources/"; cp "$R/mac/launch" "$A/MacOS/"; printf '%s' "$URL" > "$A/Resources/UPDATE_URL"
+printf 'APPL????' > "$A/PkgInfo"
+cat > "$A/Info.plist" <<E
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleName</key><string>오디오북 편집기</string>
+<key>CFBundleDisplayName</key><string>오디오북 편집기</string>
+<key>CFBundleIdentifier</key><string>local.audiobook.editor</string>
+<key>CFBundleExecutable</key><string>launch</string>
+<key>CFBundleIconFile</key><string>icon</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>2.2</string>
+<key>CFBundleVersion</key><string>$BUILD</string>
+<key>CFBundleDevelopmentRegion</key><string>ko</string>
+<key>LSMinimumSystemVersion</key><string>11.0</string>
+<key>LSArchitecturePriority</key><array><string>arm64</string><string>x86_64</string></array>
+<key>NSHighResolutionCapable</key><true/>
+<key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
+</dict></plist>
+E
+cat > "$D/바탕화면에 설치.command" <<'E'
+#!/bin/bash
+cd "$(dirname "$0")" || exit 1
+APP="오디오북 편집기.app"; DST="$HOME/Desktop/$APP"
+stop() { echo; echo "$1"; echo "엔터를 누르면 닫힙니다."; read -r; exit 1; }
+[ -d "$APP" ] || stop "설치할 앱을 찾지 못했습니다. 압축을 모두 푼 폴더에서 실행해 주세요."
+echo "오디오북 편집기를 바탕화면에 설치합니다."
+if [ -e "$DST" ]; then
+  grep -q "local.audiobook.editor" "$DST/Contents/Info.plist" 2>/dev/null || stop "바탕화면에 이름이 같은 다른 항목이 있어 멈췄습니다: $DST"
+  rm -rf "$DST"
+fi
+cp -R "$APP" "$DST" || stop "바탕화면에 복사하지 못했습니다. 터미널의 바탕화면 접근을 허용했는지 확인해 주세요."
+xattr -dr com.apple.quarantine "$DST" 2>/dev/null
+touch "$DST"
+/bin/bash "$DST/Contents/Resources/src/setup.sh"; r=$?
+if [ $r = 3 ]; then open "https://www.python.org/downloads/"; stop "Python이 필요합니다. 열린 페이지에서 설치한 뒤 이 파일을 다시 실행해 주세요."; fi
+[ $r = 0 ] || stop "부품을 받지 못했습니다. 인터넷 연결을 확인하고 다시 실행해 주세요."
+echo; echo "설치가 끝났습니다. 앱을 엽니다. 이 창은 닫아도 됩니다."
+open "$DST"
+E
+chmod +x "$A/MacOS/launch" "$A/Resources/src/setup.sh" "$A/Resources/update.sh" "$D/바탕화면에 설치.command"
+cat > "$D/사용법.txt" <<'E'
+오디오북 편집기 (맥 앱) 사용법
+
+[설치]
+1. "바탕화면에 설치.command"를 더블클릭합니다. 바탕화면에 아이콘이 생기고 앱이 열립니다.
+   막히면 시스템 설정 > 개인정보 보호 및 보안 > 그래도 열기
+2. 다음부터는 바탕화면의 "오디오북 편집기" 아이콘만 더블클릭합니다.
+* 처음 분석할 때 한 번만 인식 모델(약 230MB)을 받습니다. 대본과 녹음은 컴퓨터 밖으로 나가지 않습니다.
+
+[업데이트]  앱을 껐다 켜면 새 버전을 자동으로 받아 적용합니다. 인터넷이 없으면 쓰던 버전으로 열립니다.
+
+[만들기]
+1. 대본 PDF를 올립니다. 여러 화가 들어 있어도 됩니다.
+2. 캐릭터별 녹음을 올립니다. (파일 이름 예: 민수.wav, 나레이션.wav)
+   화 번호는 파일 이름(예: 121화_민수.wav)에서 찾습니다. 못 찾으면 "몇 화인가요?"에 숫자를 넣고 확인을 누릅니다.
+   대본은 그 화가 있는 쪽만 읽습니다.
+3. "분석 시작" 후 중복 / 대본에 없음 / 녹음 없음 / 확인 필요 탭을 들어 봅니다.
+4. "캐릭터별 트랙 만들기" > "결과 폴더 열기"
+
+[DAW에 올리기]
+1. 프로젝트를 44.1kHz로 엽니다.
+2. 번호 붙은 파일을 트랙마다 하나씩, 모두 같은 시작 지점에 놓고 재생합니다.
+   리퍼: 모두 선택해 0초에 끌어다 놓고 "Separate tracks"를 고릅니다.
+3. "마스터"는 확인용입니다. 같이 재생하면 소리가 겹치니 음소거하세요.
+
+[결과 위치]  홈 폴더 > 오디오북편집기 결과 > 121화
+[지우기]  바탕화면의 앱과, 홈 폴더의 라이브러리 > Application Support > AudiobookEditor 폴더를 지웁니다.
+
+음성인식: SenseVoice / sherpa-onnx. 모델 이용 조건: https://github.com/modelscope/FunASR#license
+E
+for f in "$A/MacOS/launch" "$A/Resources/src/setup.sh" "$A/Resources/update.sh" "$D/바탕화면에 설치.command"; do bash -n "$f"; done
+python3 -c "import plistlib,sys;print(plistlib.load(open(sys.argv[1],'rb'))['CFBundleExecutable'])" "$A/Info.plist"
+rm -f "$R"/update/*; python3 "$R/mac/pack.py" "$A/Resources/src" "$R/update" "$BUILD"
+(cd "$R/dist" && python3 -c "import os,zipfile
+z=zipfile.ZipFile('오디오북편집기_맥앱.zip','w',zipfile.ZIP_DEFLATED)
+[z.write(os.path.join(d,f)) for d,_,fs in os.walk('오디오북편집기_맥설치') for f in fs]")

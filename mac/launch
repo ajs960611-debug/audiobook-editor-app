@@ -1,0 +1,38 @@
+#!/bin/bash
+RES="$(cd "$(dirname "$0")/../Resources" && pwd)"
+export ABE_DATA="${ABE_DATA:-$HOME/Library/Application Support/AudiobookEditor}"
+export ABE_OUT="${ABE_OUT:-$HOME/오디오북편집기 결과}"
+export ABE_ICON="$RES/icon.icns" LANG="${LANG:-ko_KR.UTF-8}" PYTHONUTF8=1 PYTHONDONTWRITEBYTECODE=1
+mkdir -p "$ABE_DATA"
+P="$(cat "$ABE_DATA/lock" 2>/dev/null)"
+if [ -n "$P" ] && ps -p "$P" -o command= 2>/dev/null | grep -q desktop.py; then
+  osascript -e 'display alert "이미 켜져 있습니다" message "열려 있는 창을 확인해 주세요."'; exit 0
+fi
+exec > "$ABE_DATA/log.txt" 2>&1
+BASE="$(cat "$RES/src/BUILD")"
+builds() {   # 내려받은 버전 가운데 묶음보다 새롭고 멀쩡한 것, 최신부터
+  for d in "$ABE_DATA"/app/*/; do n="$(basename "$d")"; [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -gt "$BASE" ] && [ ! -e "$d/BAD" ] && echo "$n"; done | sort -rn
+}
+CUR="$(builds | head -1)"
+/bin/bash "$RES/update.sh" "${CUR:-$BASE}"
+for n in $(builds) "$BASE"; do
+  SRC="$ABE_DATA/app/$n"; [ "$n" = "$BASE" ] && SRC="$RES/src"
+  /bin/bash "$SRC/setup.sh"; r=$?
+  if [ $r = 0 ]; then
+    PY="$(cat "$ABE_DATA/venv_path")/bin/python"
+    if (cd "$SRC" && "$PY" -c 'import abe.project, abe.build, abe.match
+for f in ("app.py", "desktop.py"): compile(open(f, encoding="utf-8").read(), f, "exec")'); then
+      echo "버전 $n 으로 엽니다"
+      export ABE_BUILD="$n"
+      exec "$PY" "$SRC/desktop.py"
+    fi
+    [ "$n" = "$BASE" ] || cp "$SRC/SUM" "$SRC/BAD"   # 고장 난 버전은 다음부터 건너뛴다
+  fi
+  echo "버전 $n 을 열지 못했습니다 ($r)"
+done
+if [ $r = 3 ]; then
+  osascript -e 'display alert "Python이 필요합니다" message "python.org에서 Python을 설치한 뒤 앱을 다시 열어 주세요."'; open "https://www.python.org/downloads/"
+else
+  osascript -e 'display alert "준비하지 못했습니다" message "인터넷 연결을 확인하고 다시 열어 주세요. 기록: ~/Library/Application Support/AudiobookEditor/log.txt"'
+fi
+exit 1

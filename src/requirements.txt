@@ -1,0 +1,7 @@
+numpy>=1.26
+pdfplumber>=0.11
+pypdfium2>=4.30
+sherpa-onnx>=1.10
+imageio-ffmpeg>=0.5
+certifi
+pywebview>=5.3,<7
