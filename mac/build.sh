@@ -18,7 +18,7 @@ cat > "$A/Info.plist" <<E
 <key>CFBundleExecutable</key><string>launch</string>
 <key>CFBundleIconFile</key><string>icon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>2.2</string>
+<key>CFBundleShortVersionString</key><string>2.3</string>
 <key>CFBundleVersion</key><string>$BUILD</string>
 <key>CFBundleDevelopmentRegion</key><string>ko</string>
 <key>LSMinimumSystemVersion</key><string>11.0</string>
@@ -61,15 +61,16 @@ cat > "$D/사용법.txt" <<'E'
 
 [만들기]
 1. 대본 PDF를 올립니다. 여러 화가 들어 있어도 됩니다.
-2. 캐릭터별 녹음을 올립니다. (파일 이름 예: 민수.wav, 나레이션.wav)
+2. 성우별 녹음을 모두 올립니다. 어떤 캐릭터인지는 녹음 내용을 듣고 자동으로 찾습니다. (한 파일에 여러 캐릭터가 있어도 됩니다)
    화 번호는 파일 이름(예: 121화_민수.wav)에서 찾습니다. 못 찾으면 "몇 화인가요?"에 숫자를 넣고 확인을 누릅니다.
    대본은 그 화가 있는 쪽만 읽습니다.
 3. "분석 시작" 후 중복 / 대본에 없음 / 녹음 없음 / 확인 필요 탭을 들어 봅니다.
-4. "캐릭터별 트랙 만들기" > "결과 폴더 열기"
+4. "캐릭터별 트랙 만들기" > "캐릭터별 오디오 모두 다운로드"
+   캐릭터마다 파일이 하나씩 나옵니다. (파일 이름 예: 민수_121화.wav)
 
 [DAW에 올리기]
 1. 프로젝트를 44.1kHz로 엽니다.
-2. 번호 붙은 파일을 트랙마다 하나씩, 모두 같은 시작 지점에 놓고 재생합니다.
+2. 캐릭터별 파일을 트랙마다 하나씩, 모두 같은 시작 지점에 놓고 재생합니다.
    리퍼: 모두 선택해 0초에 끌어다 놓고 "Separate tracks"를 고릅니다.
 3. "마스터"는 확인용입니다. 같이 재생하면 소리가 겹치니 음소거하세요.
 

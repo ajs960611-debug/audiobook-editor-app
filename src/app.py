@@ -1,5 +1,5 @@
 """오디오북 편집기: python app.py -> 브라우저 화면이 열립니다. 모든 처리는 이 컴퓨터 안에서만 합니다."""
-import io, json, os, re, subprocess, sys, threading, traceback, wave, webbrowser
+import io, json, os, re, shutil, subprocess, sys, threading, traceback, wave, webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, quote
 import numpy as np
@@ -43,6 +43,28 @@ def open_folder(p):
             raise ValueError("폴더를 직접 열어 주세요: " + p)
 
 
+def save_copy(names, folder=None):
+    """만든 파일을 다운로드 폴더에 복사한다. 이미 있는 파일은 덮어쓰지 않는다."""
+    if not P.result or not names or not all(n in P.result["tracks"] + P.result["files"] for n in names):
+        raise ValueError("파일이 없습니다. 트랙을 다시 만들어 주세요.")
+    dst = os.environ.get("ABE_DOWNLOADS") or os.path.join(os.path.expanduser("~"), "Downloads")
+
+    def free(path):
+        a, b = os.path.splitext(path)
+        k = 1
+        while os.path.exists(path):
+            k += 1
+            path = f"{a} ({k}){b}"
+        return path
+    if folder:
+        dst = free(os.path.join(dst, folder))
+    os.makedirs(dst, exist_ok=True)
+    for n in names:
+        last = free(os.path.join(dst, n))
+        shutil.copyfile(os.path.join(OUT, P.result["folder"], n), last)
+    return os.path.basename(dst if folder else last)
+
+
 class H(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -60,6 +82,29 @@ class H(BaseHTTPRequestHandler):
             self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
+
+    def send_file(self, path, n, play):
+        """긴 WAV도 바로 들을 수 있게 요청한 구간만 보낸다."""
+        size = os.path.getsize(path)
+        m = re.fullmatch(r"bytes=(\d+)-(\d*)", self.headers.get("Range") or "")
+        a, b = (int(m[1]), min(size - 1, int(m[2] or size - 1))) if m else (0, size - 1)
+        if a > b:
+            return self.send(b"", code=416, extra=[("Content-Range", f"bytes */{size}")])
+        self.send_response(206 if m else 200)
+        self.send_header("Content-Type", {"mp3": "audio/mpeg", "wav": "audio/wav"}.get(n[-3:], "application/octet-stream"))
+        self.send_header("Content-Length", str(b - a + 1))
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Cache-Control", "no-store")
+        if m:
+            self.send_header("Content-Range", f"bytes {a}-{b}/{size}")
+        self.send_header("Content-Disposition", ("inline" if play else "attachment") + "; filename*=UTF-8''" + quote(n))
+        self.end_headers()
+        with open(path, "rb") as f:
+            f.seek(a)
+            left = b - a + 1
+            while left > 0 and (x := f.read(min(1 << 20, left))):
+                self.wfile.write(x)
+                left -= len(x)
 
     def handle_one_request(self):
         try:
@@ -95,12 +140,9 @@ class H(BaseHTTPRequestHandler):
                 return self.send(o.getvalue(), "audio/wav")
             if u.path == "/download":
                 n = q["f"]
-                if not P.result or n not in P.result["files"]:
+                if not P.result or n not in P.result["files"] + P.result["tracks"]:
                     raise ValueError("파일이 없습니다.")
-                with open(os.path.join(OUT, P.result["folder"], n), "rb") as f:
-                    t = "audio/mpeg" if n.endswith("mp3") else "application/octet-stream"
-                    return self.send(f.read(), t, extra=[("Content-Disposition",
-                                     ("inline" if q.get("play") else "attachment") + "; filename*=UTF-8''" + quote(n))])
+                return self.send_file(os.path.join(OUT, P.result["folder"], n), n, q.get("play"))
             self.send(dict(error="없는 주소"), code=404)
         except Exception as e:
             self.send(dict(error=str(e)), code=400)
@@ -141,8 +183,8 @@ class H(BaseHTTPRequestHandler):
             with LOCK:
                 self.idle()
                 if u.path == "/analyze":
-                    if not any(f["spk"] for f in P.files):
-                        raise ValueError("녹음 파일을 올리고 인물을 지정해 주세요.")
+                    if not P.files:
+                        raise ValueError("녹음 파일을 올려 주세요.")
                     start(P.analyze, "준비 중")
                 elif u.path == "/render":
                     start(lambda pr: P.render(bool(d.get("wav")), d.get("fmt"), pr), "만드는 중")
@@ -150,6 +192,12 @@ class H(BaseHTTPRequestHandler):
                     if not P.result:
                         raise ValueError("먼저 트랙을 만들어 주세요.")
                     open_folder(os.path.join(OUT, P.result["folder"]))
+                elif u.path == "/save":
+                    if d.get("f"):
+                        note = save_copy([d["f"]])
+                    else:
+                        note = save_copy(P.result and P.result["tracks"], f"{P.ep}화 캐릭터별 오디오")
+                    return self.send(dict(P.state(), job=JOB, note=f"다운로드 폴더에 저장했습니다: {note}"))
                 elif u.path == "/set":
                     self.apply(d)
                 else:
@@ -172,7 +220,7 @@ class H(BaseHTTPRequestHandler):
             if d.get("remove"):
                 P.remove_audio(i)
             else:
-                P.files[i]["spk"] = [s for s in d["spk"] if s in P.speakers()]
+                P.files[i].update(spk=[s for s in d["spk"] if s in P.speakers()], by="user")
                 P.reset()
         if "speaker" in d:
             P.set_speaker(int(d["speaker"]), d["name"])

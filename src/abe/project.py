@@ -30,7 +30,7 @@ class Project:
         self.sfx, self.sfx_names = {}, {}
         self.reset()
         for f in self.files:
-            f["spk"] = []
+            f["spk"], f["by"] = [], None
         self.find_ep()
 
     def find_ep(self):
@@ -52,7 +52,16 @@ class Project:
         self.sfx, self.sfx_names = {}, {}
         self.reset()
         for f in self.files:
-            f["spk"] = self.guess(f["name"])
+            f["by"] = None
+        self.relink()
+
+    def relink(self):
+        """파일 이름으로 인물을 어림잡는다. 여러 파일에 똑같이 든 이름은 작품 제목으로 보고 뺀다."""
+        g = [self.guess(f["name"]) for f in self.files]
+        common = {s for h in g for s in h if len(g) > 2 and sum(s in q for q in g) > len(g) / 2}
+        for f, h in zip(self.files, g):
+            if f["by"] != "user":
+                f["spk"] = [s for s in h if s not in common] if not f["quiet"] else []
 
     def speakers(self):
         out = []
@@ -71,8 +80,10 @@ class Project:
         pcm = path + ".pcm"
         audio.to_pcm(path, pcm)
         x = audio.open_pcm(pcm)
-        self.files.append(dict(name=name, path=path, pcm=pcm, env=audio.envelope(x), dur=len(x) / audio.SR,
-                               spk=self.guess(name)))
+        env = audio.envelope(x)
+        self.files.append(dict(name=name, path=path, pcm=pcm, env=env, dur=len(x) / audio.SR,
+                               spk=[], by=None, quiet=not audio.speech_runs(env)[0]))
+        self.relink()
         self.reset()
         self.find_ep()
 
@@ -99,14 +110,25 @@ class Project:
         self.reset()
         if not audio.model_ready():
             audio.download_model(lambda f: progress(f, "음성인식 모델 내려받는 중 (처음 한 번, 약 230MB)"))
-        used = [f for f in self.files if f["spk"]]
-        total, done, heard, low = sum(f["dur"] for f in used) or 1, 0, [], False
+        for f in self.files:
+            if f["quiet"]:
+                self.warn.append(f"‘{f['name']}’에는 소리가 없어 뺐습니다.")
+        used = [f for f in self.files if not f["quiet"] and (f["spk"] or f["by"] != "user")]
+        total, done, recs = sum(f["dur"] for f in used) or 1, 0, {}
         for fi, f in enumerate(self.files):
+            if not any(f is q for q in used):
+                continue
+            recs[fi] = audio.transcribe(f["path"], f["env"], os.path.join(self.work, "cache"),
+                                        lambda p: progress(.9 * (done + p * f["dur"]) / total, f"듣는 중: {f['name']}"))
+            done += f["dur"]
+        progress(.9, "캐릭터를 찾는 중")
+        heard = self.link(recs)
+        low = bool(heard)
+        for k, (fi, rec) in enumerate(recs.items()):
+            f = self.files[fi]
+            progress(.95 + .05 * k / len(recs), "대본과 맞추는 중")
             if not f["spk"]:
                 continue
-            rec = audio.transcribe(f["path"], f["env"], os.path.join(self.work, "cache"),
-                                   lambda p: progress((done + p * f["dur"]) / total, f"듣는 중: {f['name']}"))
-            done += f["dur"]
             units = [dict(u) for u in self.script if u["spk"] in f["spk"] and u["kind"] in ("narr", "dlg", "title")]
             r = match.analyze(rec, units)
             heard.append(r["heard"])
@@ -133,6 +155,35 @@ class Project:
             self.warn.append(f"글자로 인식되지 않은 소리 {n}개를 빼 두었습니다. 웃음이나 감탄사 연기일 수 있으니 ‘대본에 없음’에서 들어 보세요.")
         self.keep = {x["id"]: x["keep"] for x in self.extras}
         self.analyzed = True
+
+    def link(self, recs):
+        """녹음 내용을 화 전체 대사와 견줘 파일마다 들어 있는 캐릭터를 찾는다. 한 파일에 여러 명이어도 된다.
+        직접 고른 파일은 그대로 둔다. returns 캐릭터를 찾지 못한 파일에서 들린 글자들"""
+        units = [u for u in self.script if u["kind"] in ("narr", "dlg", "title")]
+        got, tot, res = {}, {}, {}
+        for u in units:
+            tot[u["spk"]] = tot.get(u["spk"], 0) + len(match.norm(u["t"]))
+        for fi, rec in recs.items():
+            if self.files[fi]["by"] == "user":
+                continue
+            us = [dict(u) for u in units]
+            res[fi] = r = match.analyze(rec, us)
+            got[fi] = {}
+            for k, ts in r["takes"].items():
+                v = us[k]["n"] * max(min(1, t["cov"]) * t["score"] for t in ts)
+                got[fi][us[k]["spk"]] = got[fi].get(us[k]["spk"], 0) + v
+        best = {s: max(g.get(s, 0) for g in got.values()) for s in tot} if got else {}
+        lost = []
+        for fi, g in got.items():
+            f, n = self.files[fi], max(1, len(res[fi]["heard"]))
+            hit = [s for s in tot if s != "?" and g.get(s, 0) >= .5 * best[s] > 0
+                   and (g[s] >= .3 * tot[s] or (g[s] >= .15 * n and g[s] >= 6))]
+            if hit:
+                f["spk"] = hit
+            elif not f["spk"]:
+                lost.append(res[fi]["heard"])
+                self.warn.append(f"‘{f['name']}’에서 캐릭터를 찾지 못했습니다. 화 번호를 확인하거나 인물을 직접 골라 주세요.")
+        return lost
 
     def picked(self, sid):
         """returns 조각 목록, 메모, 고른 테이크 번호(-1=자동 이어붙임, -2=뺌)"""
@@ -193,7 +244,7 @@ class Project:
         d = os.path.join(self.out, folder)
         os.makedirs(d, exist_ok=True)
         for f in os.listdir(d):                 # 이전에 만든 같은 화의 결과만 지운다
-            if re.fullmatch(rf"{self.ep}화_.*\.(wav|mp3|csv)", f):
+            if re.fullmatch(rf"({self.ep}화_.*|.*_{self.ep}화)\.(wav|mp3|csv)", unicodedata.normalize("NFC", f)):
                 os.remove(os.path.join(d, f))
         progress(.05, "마스터 만드는 중")
         y = build.mix(place, n)
@@ -201,8 +252,8 @@ class Project:
         gain = min(1., .98 / pk) if pk > .98 else 1.   # 넘칠 때만, 모든 트랙을 똑같이 줄인다
         if gain != 1.:
             y *= gain
-        stem = os.path.join(d, f"{self.ep}화_")
-        names = [stem + "마스터.mp3"] + ([stem + "마스터.wav"] if wav else [])
+        out = lambda k, ext: os.path.join(d, f"{k}_{self.ep}화.{ext}")
+        names = [out("마스터", "mp3")] + ([out("마스터", "wav")] if wav else [])
         for f in names:
             audio.save(f, y)
         del y
@@ -211,10 +262,10 @@ class Project:
         made = []
         for i, (k, w) in enumerate(todo):
             progress(.1 + .9 * i / len(todo), f"트랙 만드는 중: {k}")
-            f = f"{stem}{i + 1:02d}_{re.sub(r'[^0-9A-Za-z가-힣&]+', '_', k)}.{fmt}"
+            f = out(re.sub(r"[^0-9A-Za-z가-힣&]+", "_", k).strip("_") or "화자모름", fmt)
             audio.save(f, build.mix(place, n, w, gain))
             made.append(os.path.basename(f))
-        names.append(stem + "편집표.csv")
+        names.append(out("편집표", "csv"))
         by = {r["id"]: r for r in rows}
         with open(names[-1], "w", encoding="utf-8-sig", newline="") as f:
             w = csv.writer(f)
@@ -253,7 +304,7 @@ class Project:
                 n[u["spk"]] = n.get(u["spk"], 0) + 1
         return dict(pdf=self.pdf_name, ver=os.environ.get("ABE_BUILD", ""), ep=self.ep, ep_by=self.ep_by,
                     range=[self.book.first[0], self.book.last[0]] if self.book else None, speakers=n, first=self.first, analyzed=self.analyzed,
-                    files=[dict(name=f["name"], dur=f["dur"], spk=f["spk"],
+                    files=[dict(name=f["name"], dur=f["dur"], spk=f["spk"], quiet=f["quiet"], by=f["by"],
                                 ep=SC.episode_in_name(f["name"], self.book) if self.book else None) for f in self.files],
                     gaps=[dict(k=k, name=v[1], v=self.gaps[k], d=v[0]) for k, v in build.GAPS.items()],
                     rows=self.rows(), extras=[dict(x, keep=self.keep.get(x["id"], False)) for x in self.extras],

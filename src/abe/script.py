@@ -100,8 +100,50 @@ def _mid(c):
     return (c["top"] + c["bottom"]) / 2
 
 
+def _label(t):
+    """이름표 글. '아버지 / =민수 / *이하 민수로 표기' 처럼 고쳐 적은 것은 '='뒤 이름을 쓴다."""
+    ls = [x.strip() for x in re.split(r"[\r\n]+", t) if x.strip()]
+    alias = next((x.lstrip("= ") for x in ls[1:] if x.startswith("=")), None)
+    return alias or (ls[0] if ls else "")
+
+
+def _notes(pg):
+    """PDF 편집기의 주석(형광펜, 취소선, 글상자, 선)으로 표시한 대본. 없으면 None"""
+    n, H = dict(hl=[], strikes=[], breaks=[], names=[], fixes=[], boxes=[]), pg.height
+    seen = False
+    for a in pg.annots:
+        d = a["data"]
+        kind = str(d.get("Subtype") or "").strip("/'")
+        if kind in ("Highlight", "StrikeOut"):
+            seen = True
+            q = [float(v) for v in d.get("QuadPoints") or []]
+            for k in range(0, len(q) - 7, 8):
+                xs, ys = q[k:k + 8:2], [H - v for v in q[k + 1:k + 8:2]]
+                b = dict(x0=min(xs), x1=max(xs), top=min(ys), bottom=max(ys))
+                if kind == "Highlight":
+                    n["hl"].append((tuple(round(float(v), 1) for v in d.get("C") or (1, 1, 0)), b))
+                else:
+                    n["strikes"].append(dict(b, top=(b["top"] + b["bottom"]) / 2))
+        elif kind == "FreeText":
+            seen = True
+            t = unicodedata.normalize("NFC", a.get("contents") or "")
+            if a["x1"] < 88:
+                if _label(t):
+                    n["names"].append(dict(y=a["top"] + 9, t=_label(t), x0=a["x0"], x1=a["x1"]))
+            else:                               # 본문을 덮은 수정문
+                n["boxes"].append(dict(x0=a["x0"], x1=a["x1"], top=a["top"] + 2, bottom=a["bottom"] - 2))
+                n["fixes"].append(dict(y=(a["top"] + a["bottom"]) / 2, x0=a["x0"], x1=a["x1"],
+                                       t=re.sub(r"\s+", " ", t).strip()))
+        elif kind == "Line" and a["x1"] - a["x0"] > 430:
+            seen = True
+            n["breaks"].append((a["top"] + a["bottom"]) / 2)
+    return n if seen else None
+
+
 def _page_units(pg, pn, cur):
     units = []
+    notes = _notes(pg)
+    left = 75 if notes else 88                  # 주석식 대본은 이름표가 본문 글자와 섞이지 않는다
     shapes = pg.rects + pg.curves
     boxes = [r for r in pg.rects if _red(r.get("stroking_color")) and r["height"] < 40]
     hl = [(tuple(round(v, 1) for v in c["non_stroking_color"]), c) for c in shapes
@@ -110,13 +152,16 @@ def _page_units(pg, pn, cur):
     wide = lambda l: l["width"] > 430 or (l["x0"] < 60 and l["width"] > 300)
     breaks = [l["top"] for l in hors if wide(l)]
     strikes = [l for l in hors if not wide(l)]
+    if notes:
+        hl, boxes = hl + notes["hl"], boxes + notes["boxes"]
+        breaks, strikes = breaks + notes["breaks"], strikes + notes["strikes"]
     if not pg.chars:
         return units
     font = collections.Counter(c["fontname"] for c in pg.chars).most_common(1)[0][0]
     size = next(c["size"] for c in pg.chars if c["fontname"] == font)
     body, other = [], []
     for c in pg.chars:
-        (body if abs(c["size"] - size) < .3 and c["x0"] > 88 else other).append(c)
+        (body if abs(c["size"] - size) < .3 and c["x0"] > left else other).append(c)
     rows = []
     for c in sorted(body, key=_mid):
         if rows and abs(rows[-1][0] - _mid(c)) < 6:
@@ -133,6 +178,8 @@ def _page_units(pg, pn, cur):
     isname = lambda l: l["x0"] < 60 and len(l["t"].strip()) <= 12
     names = [l for l in labels if isname(l)]
     fixes = [l for l in labels if not isname(l)]
+    if notes:
+        names, fixes = names + notes["names"], fixes + notes["fixes"]
 
     def color(x, y):
         for q, r in hl:
