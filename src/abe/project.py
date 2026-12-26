@@ -34,9 +34,10 @@ class Project:
         self.prefs = os.path.join(work, "설정.json")
         try:                                    # 다음에 켜도 고른 대로
             with open(self.prefs, encoding="utf-8") as f:
-                self.narr_mono = json.load(f).get("narr_mono") is True
+                d = json.load(f)
+                self.narr_mono, self.cast_mono = d.get("narr_mono") is True, d.get("cast_mono") is True
         except (OSError, ValueError, AttributeError):
-            self.narr_mono = False
+            self.narr_mono = self.cast_mono = False
         self.reset()
         if home:
             self.load()
@@ -49,6 +50,7 @@ class Project:
         self.versions, self.cast = d.get("versions", []), d.get("cast", {})
         self.gaps.update({k: float(v) for k, v in d.get("gaps", {}).items() if k in self.gaps})
         self.first, self.narr_mono = d.get("first") is True, d.get("narr_mono", self.narr_mono) is True
+        self.cast_mono = d.get("cast_mono", self.cast_mono) is True
         if self.versions:
             p = os.path.join(self.home, self.versions[-1]["file"])
             if os.path.exists(p):
@@ -59,7 +61,7 @@ class Project:
             return
         p = os.path.join(self.home, "project.json")
         d = dict(name=self.name, title=self.title, versions=self.versions, cast=self.cast, gaps=self.gaps,
-                 first=self.first, narr_mono=self.narr_mono, opened=time.time(),
+                 first=self.first, narr_mono=self.narr_mono, cast_mono=self.cast_mono, opened=time.time(),
                  range=[self.book.first[0], self.book.last[0]] if self.book else None)
         with open(p + ".tmp", "w", encoding="utf-8") as f:
             json.dump(d, f, ensure_ascii=False, indent=1)
@@ -235,10 +237,13 @@ class Project:
         self.sfx[sid], self.sfx_names[sid] = path + ".pcm", name
         self.result = None
 
-    def set_narr_mono(self, on):
-        self.narr_mono, self.result = bool(on), None
+    def set_mono(self, narr=None, cast=None):
+        """나레이션과 캐릭터 트랙을 모노로 뽑을지. 마스터와 효과음은 늘 스테레오다."""
+        self.narr_mono = self.narr_mono if narr is None else bool(narr)
+        self.cast_mono = self.cast_mono if cast is None else bool(cast)
+        self.result = None
         with open(self.prefs, "w", encoding="utf-8") as f:
-            json.dump(dict(narr_mono=self.narr_mono), f)    # 새 프로젝트의 처음 값
+            json.dump(dict(narr_mono=self.narr_mono, cast_mono=self.cast_mono), f)    # 새 프로젝트의 처음 값
         self.save()
 
     def set_speaker(self, sid, spk):
@@ -425,7 +430,7 @@ class Project:
         del y
         used = {s for _, _, s in place}
         todo = [(k, w) for k, w in self.tracks() if w & used]
-        made, narr = [], None
+        made, monos = [], []
         spk = {u["id"]: u["spk"] for u in self.script}
         who = {}                                # 화자별로 실제 쓴 녹음의 성우 이름
         for sid, cs in clips.items():
@@ -438,9 +443,10 @@ class Project:
             c = re.sub(r"[^0-9A-Za-z가-힣&]+", "_", k).strip("_") or "화자모름"
             acts = list(dict.fromkeys(a for s in w for a in who.get(s, [])))
             f = os.path.join(d, f"{self.ep}화_{'&'.join(acts)}_{c}.{fmt}") if acts else out(c, fmt)
-            if SC.NARR in w:
-                narr = os.path.basename(f)
-            audio.save(f, build.mix(place, n, w, gain), mono=self.narr_mono and SC.NARR in w)
+            mono = self.narr_mono if SC.NARR in w else self.cast_mono and k != "효과음"
+            audio.save(f, build.mix(place, n, w, gain), mono=mono)
+            if mono:
+                monos.append(os.path.basename(f))
             made.append(os.path.basename(f))
         names.append(out("편집표", "csv"))
         by = {r["id"]: r for r in rows}
@@ -454,7 +460,7 @@ class Project:
                 w.writerow([tm(p["s"]) if p else "", tm(p["e"]) if p else "",
                             "" if not p or p["gap"] is None else round(p["gap"], 2), label,
                             r["spk"], r["t"], r["page"], r["status"]])
-        self.result = dict(narr=narr, narr_mono=self.narr_mono, files=[os.path.basename(f) for f in names], tracks=made, folder=folder,
+        self.result = dict(mono=monos, files=[os.path.basename(f) for f in names], tracks=made, folder=folder,
                            dur=n / audio.SR, placed=rows)
         return self.result
 
@@ -489,7 +495,7 @@ class Project:
             if any(set(c["eps"]) - {self.ep} for c in self.cast.values()) else []
         return dict(name=self.name, title=self.title, cast=self.cast, fresh=fresh, changes=self.changes(),
                     versions=[dict(name=v["name"], at=v["at"]) for v in self.versions], pdf=self.pdf_name, ver=os.environ.get("ABE_BUILD", ""), ep=self.ep, ep_by=self.ep_by,
-                    range=[self.book.first[0], self.book.last[0]] if self.book else None, speakers=n, first=self.first, narr_mono=self.narr_mono, analyzed=self.analyzed,
+                    range=[self.book.first[0], self.book.last[0]] if self.book else None, speakers=n, first=self.first, narr_mono=self.narr_mono, cast_mono=self.cast_mono, analyzed=self.analyzed,
                     files=[dict(name=f["name"], dur=f["dur"], spk=f["spk"], quiet=f["quiet"], by=f["by"], match=f["match"],
                                 ep=SC.episode_in_name(f["name"], self.book) if self.book else None) for f in self.files],
                     gaps=[dict(k=k, name=v[1], v=self.gaps[k], d=v[0]) for k, v in build.GAPS.items()],

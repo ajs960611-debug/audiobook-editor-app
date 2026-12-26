@@ -352,8 +352,8 @@ class H(BaseHTTPRequestHandler):
                     P.gaps[k] = min(60., max(0., float(v)))
         if "first" in d:
             P.first = bool(d["first"])
-        if "narr_mono" in d:
-            P.set_narr_mono(d["narr_mono"])
+        if "narr_mono" in d or "cast_mono" in d:
+            P.set_mono(d.get("narr_mono"), d.get("cast_mono"))
         if "pick" in d:
             P.chosen[int(d["pick"])] = int(d["take"]) if d["take"] is not None else None
         if "keep" in d:
