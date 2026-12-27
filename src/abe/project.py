@@ -1,7 +1,7 @@
 """작업 하나의 상태: 대본, 녹음, 선택, 결과."""
 import os, re, csv, json, time, shutil, hashlib, difflib, unicodedata
 import numpy as np
-from . import script as SC, audio, match, build, pause, check, effects, sheet
+from . import script as SC, audio, match, build, pause, breath, check, effects, sheet
 
 
 def base(n):
@@ -448,6 +448,7 @@ class Project:
                 low = True
                 self.warn.append(f"‘{f['name']}’은 지정한 인물({', '.join(f['spk'])})의 대본과 {r['rate']:.0%}만 맞습니다. "
                                  "인물 지정이나 화 번호를 확인하세요.")
+        breath.settle(self.script, self.files, {fi: r for fi, r in recs.items() if self.files[fi]["spk"]}, self.takes, self.extras, self.first)
         T = {u["id"]: u for u in self.script}
         items = [((sid, k), T[sid]["t"], t["text"], audio.open_pcm(self.files[t["file"]]["pcm"]), t["s"], t["e"])
                  for sid, ts in self.takes.items() for k, t in enumerate(ts)
@@ -585,12 +586,12 @@ class Project:
                                  t=after[u["id"]], do=self.decide.get(key)), **k))
         T = {u["id"]: u for u in self.script}
         for u in self.script:
-            if u["kind"] not in ("narr", "dlg", "title"):
+            if u["kind"] not in ("narr", "dlg", "title", "silent"):
                 continue
             ts = self.takes.get(u["id"], [])
             parts, note, c = self.picked(u["id"])
             if not ts:
-                add("누락", u, "없음", a=0, b=len(u["t"]), note="녹음에서 이 문장을 찾지 못했습니다.")
+                add("누락", u, "없음", a=0, b=len(u["t"]), note="“……” 자리의 호흡을 녹음에서 찾지 못했습니다." if u["kind"] == "silent" else "녹음에서 이 문장을 찾지 못했습니다.")
                 continue
             if note == "일부만 들림":
                 add("누락", u, "일부", b=len(u["t"]), heard=parts[0]["text"], note="문장의 일부만 녹음되어 있습니다.", **{k: parts[0][k] for k in ("file", "s", "e")})
@@ -756,8 +757,10 @@ class Project:
             parts, note, c = self.picked(u["id"])
             ts = self.takes.get(u["id"], [])
             st = note
-            if self.analyzed and u["kind"] in ("narr", "dlg", "title") and not ts:
-                st = "녹음 없음"
+            if self.analyzed and u["kind"] in ("narr", "dlg", "title", "silent") and not ts:
+                st = "호흡 없음" if u["kind"] == "silent" else "녹음 없음"
+            elif u["kind"] == "silent" and parts:
+                st = "호흡"
             elif len(ts) > 1 and not st:
                 st = f"중복 {len(ts)}번"
             out.append(dict(id=u["id"], kind=u["kind"], spk=u["spk"], t=u["t"], page=u["page"], status=st, pick=c,

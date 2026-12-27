@@ -46,6 +46,8 @@ def find(script, clips, recs, envs, gaps):
     """returns [dict(key, u, n, file, s, e, was, now, a, b, cut)] 줄일 쉼들. n = 그 문장의 몇 번째 조각"""
     out = []
     for u in script:
+        if u["kind"] == "silent":               # 호흡 연기는 줄이지 않는다
+            continue
         for n, c in enumerate(clips.get(u["id"], [])):
             rec = recs.get(c["file"])
             if not rec:
