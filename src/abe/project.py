@@ -57,6 +57,8 @@ class Project:
         old = d.get("gaps", {})
         if d.get("gapver", 1) < 2 and old.get("scene") == 2:    # 재기 전의 임시 값이 저장된 것
             old.pop("scene")
+        if d.get("gapver", 1) < 3 and (old.get("breath_lead"), old.get("breath_tail")) == (1.0, 1.1):    # 더 재기 전의 처음 값
+            del old["breath_lead"], old["breath_tail"]
         self.gaps.update({k: float(v) for k, v in old.items() if k in self.gaps})
         self.first, self.narr_mono = d.get("first") is True, d.get("narr_mono", self.narr_mono) is True
         self.cast_mono = d.get("cast_mono", self.cast_mono) is True
@@ -70,7 +72,7 @@ class Project:
         if not self.home:
             return
         p = os.path.join(self.home, "project.json")
-        d = dict(name=self.name, title=self.title, versions=self.versions, cast=self.cast, gaps=self.gaps, gapver=2,
+        d = dict(name=self.name, title=self.title, versions=self.versions, cast=self.cast, gaps=self.gaps, gapver=3,
                  first=self.first, narr_mono=self.narr_mono, cast_mono=self.cast_mono, shorten=self.shorten, fade=self.fade, opened=time.time(),
                  range=[self.book.first[0], self.book.last[0]] if self.book else None)
         with open(p + ".tmp", "w", encoding="utf-8") as f:

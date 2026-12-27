@@ -232,7 +232,7 @@ def _page_units(pg, pn, cur):
 
 
 def parse(book, ep):
-    """한 화의 문장 목록. 각 항목: id,u(문단),kind(narr/dlg/sfx/silent/title),spk,t,page,brk"""
+    """한 화의 문장 목록. 각 항목: id,u(문단),kind(narr/dlg/sfx/silent/mark/title),spk,t,page,brk"""
     pdf = book.path
     a, b = book.locate(ep)
     cur, units = {}, []
@@ -273,7 +273,7 @@ def parse(book, ep):
         if SCENE.match(p["t"]):
             parts, kind = [p["t"]], "scene"
         elif not hangul(p["t"]):
-            parts, kind = [p["t"]], "silent"
+            parts, kind = [p["t"]], "silent" if re.search(r"…|\.\.", p["t"]) else "mark"     # 호흡, 읽지 않는 장 번호(二)
         elif not p["dlg"] and is_sfx(p["t"]):
             parts, kind = [p["t"]], "sfx"
         else:

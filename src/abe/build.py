@@ -3,7 +3,7 @@ import numpy as np
 from .audio import SR, FR
 
 # 완성본 3개 화(121·138·142화)에서 잰 중앙값(초). 장면 전환은 * * *가 있는 완성본 7개 화에서 쟀다 (2.30~4.35초).
-# “……” 호흡 앞뒤는 완성본 4개 화의 12곳에서,
+# “……” 호흡 앞뒤는 완성본 10개 화의 41곳에서,
 # 효과음 앞뒤는 완성본 20여 개 화의 효과음 82곳에서 쟀다
 GAPS = dict(
     narr_sent=(0.85, "나레이션 안에서 문장 사이"),
@@ -15,8 +15,8 @@ GAPS = dict(
     pause=(0.50, "문장 안의 쉼 (이보다 길면 줄임)"),
     dots=(0.70, "문장 안의 “……” 쉼 (이보다 길면 줄임)"),
     silent=(1.04, "“……” 자리 (호흡을 찾지 못한 곳)"),
-    breath_lead=(1.00, "말 → “……” 호흡"),
-    breath_tail=(1.10, "“……” 호흡 → 말"),
+    breath_lead=(0.95, "말 → “……” 호흡"),
+    breath_tail=(0.95, "“……” 호흡 → 말"),
     sfx=(2.35, "효과음 자리 (소리를 넣지 않은 곳)"),
     fx_lead=(0.87, "말 → 효과음"),
     fx_tail=(0.90, "효과음 → 말"),
@@ -35,7 +35,7 @@ def gap_type(a, b, between):
         return "scene"
     if any(m["kind"] == "sfx" for m in between):
         return "sfx"
-    if any(m["kind"] == "silent" for m in between):
+    if any(m["kind"] in ("silent", "mark") for m in between):
         return "silent"
     if b["brk"] or any(m["brk"] for m in between):
         return "scene"
