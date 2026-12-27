@@ -48,10 +48,10 @@ def open_folder(p):
             raise ValueError("폴더를 직접 열어 주세요: " + p)
 
 
-def ask_folder():
+def ask_folder(what="효과음이"):
     """폴더 고르는 창을 띄운다. 취소하면 빈 문자열"""
     if sys.platform == "darwin":
-        cmd = ["osascript", "-e", 'POSIX path of (choose folder with prompt "효과음이 들어 있는 폴더를 골라 주세요")']
+        cmd = ["osascript", "-e", 'POSIX path of (choose folder with prompt "' + what + ' 들어 있는 폴더를 골라 주세요")']
     elif sys.platform == "win32":
         cmd = ["powershell", "-NoProfile", "-STA", "-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8;Add-Type -A System.Windows.Forms;"
                "$d=New-Object Windows.Forms.FolderBrowserDialog;if($d.ShowDialog() -eq 'OK'){$d.SelectedPath}"]
@@ -230,18 +230,21 @@ class H(BaseHTTPRequestHandler):
                 return self.send(JOB)
             if not P:
                 raise ValueError("프로젝트를 먼저 열어 주세요.")
-            if u.path in ("/clip", "/pause", "/effect", "/sfx"):
+            if u.path in ("/clip", "/pause", "/effect", "/sfx", "/song", "/cue"):
                 if u.path == "/sfx":                # 넣어 둔 효과음
                     x = audio.open_pcm(P.sfx[int(q["id"])])
                     a, b = 0, min(len(x), 30 * audio.SR)
-                elif u.path in ("/pause", "/effect"):
-                    x = P.listen_pause(q["key"]) if u.path == "/pause" else P.cut_fx(int(q["id"]), int(q["n"]))
+                elif u.path != "/clip":
+                    x = P.listen_pause(q["key"]) if u.path == "/pause" else P.cut_fx(int(q["id"]), int(q["n"])) if u.path == "/effect" else \
+                        P.listen_song(int(q["id"]), int(q["n"])) if u.path == "/song" else P.listen_cue(int(q["id"]), q.get("part", "a"))
                     x = (x * 2147483000.).astype(np.int32)
                     a, b = 0, len(x)
                 else:
                     x = audio.open_pcm(P.files[int(q["file"])]["pcm"])
                     a = max(0, int((float(q["s"]) - .05) * audio.SR))
                     b = min(len(x), int((float(q["e"]) + .15) * audio.SR), a + 120 * audio.SR)
+                    if q.get("up"):                 # 올린 뒤의 크기로
+                        x, a, b = np.clip(np.asarray(x[a:b], np.float64) * 10 ** (min(12., float(q["up"])) / 20), -2147483000, 2147483000).astype(np.int32), 0, b - a
                 o = io.BytesIO()
                 with wave.open(o, "wb") as w:
                     w.setnchannels(2); w.setsampwidth(2); w.setframerate(audio.SR)
@@ -299,7 +302,7 @@ class H(BaseHTTPRequestHandler):
                 return self.send(state())
             d = json.loads(self.rfile.read(n) or b"{}")
             if u.path == "/folder":             # 폴더 고르는 창. 고르는 동안 다른 요청을 막지 않는다
-                return self.send(dict(path=ask_folder()))
+                return self.send(dict(path=ask_folder("음악이" if d.get("music") else "효과음이")))
             with LOCK:
                 self.idle()
                 if u.path == "/project":
@@ -317,6 +320,10 @@ class H(BaseHTTPRequestHandler):
                             P.fill(pr)
                         except (OSError, ValueError, RuntimeError) as e:   # 효과음을 못 찾아도 분석은 살린다
                             P.warn.append(f"효과음을 넣지 못했습니다. {e}")
+                        try:
+                            P.suggest(pr)
+                        except (OSError, ValueError, RuntimeError) as e:
+                            P.warn.append(f"음악을 고르지 못했습니다. {e}")
                     start(go, "준비 중")
                 elif u.path == "/effects":
                     if d.get("find"):
@@ -326,6 +333,10 @@ class H(BaseHTTPRequestHandler):
                             P.set_fx(d.get("on"), d.get("folders"))
                         if P.fx_on and P.folders and P.script:
                             start(lambda pr: P.fill(pr, "folders" in d or bool(d.get("fresh")), bool(d.get("again"))), "효과음을 고르는 중")
+                elif u.path == "/music":
+                    P.set_music(d)
+                    if d.get("again") or ("folders" in d or "on" in d) and not P.cues:
+                        start(lambda pr: P.suggest(pr, bool(d.get("again"))), "음악을 고르는 중")
                 elif u.path == "/match":
                     start(P.match, "캐릭터를 찾는 중")
                 elif u.path == "/render":
@@ -405,6 +416,11 @@ class H(BaseHTTPRequestHandler):
             return P.set_no(int(d["number"]), d.get("no"))
         if "table" in d or "review" in d:
             return P.set_sheets(d.get("table"), d.get("review"))
+        if "lift" in d:
+            P.lift = min(9., max(0., float(d["lift"])))
+            P.save_prefs()
+        if "raise" in d:
+            (P.unlift.discard if d["on"] else P.unlift.add)(str(d["raise"]))
         if "pause" in d:
             (P.uncut.discard if d["on"] else P.uncut.add)(str(d["pause"]))
         if "narr_mono" in d or "cast_mono" in d:

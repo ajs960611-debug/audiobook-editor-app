@@ -1,7 +1,7 @@
 """작업 하나의 상태: 대본, 녹음, 선택, 결과."""
 import os, re, csv, json, time, shutil, hashlib, difflib, unicodedata
 import numpy as np
-from . import script as SC, audio, match, build, pause, breath, check, effects, sheet
+from . import script as SC, audio, match, build, pause, breath, check, effects, loud, music, sheet
 
 
 def base(n):
@@ -16,6 +16,9 @@ def actor(name):
 
 class OtherBook(ValueError):
     """프로젝트의 책과 제목이 다른 대본"""
+
+
+ROLE = dict(open="오프닝", mid="중간 음악", end="엔딩")
 
 
 class Project:
@@ -35,6 +38,8 @@ class Project:
         self.shorten, self.fade = True, True    # 문장 안의 긴 쉼 줄이기, 줄인 자리에 50ms 페이드
         self.prefs = os.path.join(work, "설정.json")
         self.table = self.review = True         # 편집표와 검수표를 뽑을지
+        self.lift = 3.                          # 작은 문장을 많아야 몇 dB까지 올릴지. 0이면 그대로
+        self.music_on, self.music_mix, self.music_under, self.music_folders = True, True, 21., []   # 음악 넣기, 마스터에도 섞기, 말소리보다 얼마나 작게
         self.fx_on, self.folders = True, []     # 문맥에 맞는 효과음 넣기, 효과음을 찾을 폴더 (이 컴퓨터의 모든 프로젝트에 같이 쓴다)
         try:                                    # 다음에 켜도 고른 대로
             with open(self.prefs, encoding="utf-8") as f:
@@ -42,7 +47,10 @@ class Project:
                 self.narr_mono, self.cast_mono = d.get("narr_mono", True) is True, d.get("cast_mono", True) is True
                 self.fx_on, self.folders = d.get("fx_on", True) is True, [str(p) for p in d.get("folders", [])]
                 self.table, self.review = d.get("table", True) is True, d.get("review", True) is True
-        except (OSError, ValueError, AttributeError):
+                self.lift, self.music_under = float(d.get("lift", 3)), float(d.get("music_under", 21))
+                self.music_on, self.music_mix = d.get("music_on", True) is True, d.get("music_mix", True) is True
+                self.music_folders = [str(p) for p in d.get("music_folders", [])]
+        except (OSError, ValueError, AttributeError, TypeError):
             self.narr_mono = self.cast_mono = True
         self.reset()
         if home:
@@ -153,6 +161,7 @@ class Project:
         self.takes, self.extras, self.warn, self.chosen, self.keep = {}, [], [], {}, {}
         self.analyzed, self.result = False, None
         self.wrong = {}                         # {(문장, 테이크 번호): 다르게 읽은 곳들}
+        self.unlift = set()                      # 올리지 않기로 한 문장
         self.recs, self.uncut = {}, set()       # 들은 내용, 줄이지 않기로 한 쉼
 
     # ---- 입력
@@ -274,6 +283,7 @@ class Project:
     # ---- 효과음
     def no_sfx(self):
         self.sfx, self.sfx_names, self.body = {}, {}, {}        # 넣은 소리, 이름, 잔향을 뺀 길이
+        self.cues, self._cue = [], 0            # 음악 자리 [dict(id, role, a, b, mood, list, pick, on)]
         self.fx, self.blank = {}, set()         # 문맥으로 고른 것 {문장: dict(kind, why, list, pick)}, 비워 두기로 한 곳
 
     def add_sfx(self, sid, path, name):
@@ -376,7 +386,8 @@ class Project:
     def save_prefs(self):                       # 새 프로젝트의 처음 값
         with open(self.prefs, "w", encoding="utf-8") as f:
             json.dump(dict(narr_mono=self.narr_mono, cast_mono=self.cast_mono, fx_on=self.fx_on, folders=self.folders,
-                           table=self.table, review=self.review), f, ensure_ascii=False)
+                           table=self.table, review=self.review, lift=self.lift, music_on=self.music_on, music_mix=self.music_mix,
+                           music_under=self.music_under, music_folders=self.music_folders), f, ensure_ascii=False)
 
     def set_mono(self, narr=None, cast=None):
         """나레이션과 캐릭터 트랙을 모노로 뽑을지. 마스터와 효과음은 늘 스테레오다."""
@@ -463,6 +474,8 @@ class Project:
         if n:
             self.warn.append(f"글자로 인식되지 않은 소리 {n}개를 빼 두었습니다. 웃음이나 감탄사 연기일 수 있으니 ‘대본에 없음’에서 들어 보세요.")
         self.keep = {x["id"]: x["keep"] for x in self.extras}
+        T = {u["id"] for u in self.script}
+        self.cues = [c for c in self.cues if c["a"] in T and c["b"] in T]
         self.recs = {fi: {k: r[k] for k in ("words", "runs", "th")} for fi, r in recs.items()}
         self.analyzed = True
         self.meet()
@@ -554,11 +567,19 @@ class Project:
         return build._cut(audio.open_pcm(f["pcm"]), f["env"], c["s"], c["e"], c.get("tight_s"), c.get("tight_e"),
                           cuts, .05 if self.fade else 0)[0]
 
-    def plan(self):
-        """소리를 읽지 않고 최종 오디오의 시간만 셈한다. returns 줄별 배치표, 효과음 자리"""
+    def lifts(self, clips):
+        """올릴 작은 문장들. on=False는 그대로 두기로 한 것"""
+        if not self.lift:
+            return []
+        ls = loud.find(self.script, clips, [f["env"] for f in self.files], self.lift)
+        return [dict(x, key=(k := f"{x['file']}:{x['s']:.2f}"), on=k not in self.unlift) for x in ls]
+
+    def place(self, dry=False):
+        """returns 배치된 소리, 전체 샘플 수, 줄별 배치표, 효과음 자리, 쓴 조각들"""
         clips = self.clips()
-        if not clips:
-            return [], []
+        for x in self.lifts(clips):
+            if x["on"]:
+                clips[x["u"]][x["n"]]["up"] = x["up"]
         for p in self.pauses(clips):
             if p["on"]:
                 clips[p["u"]][p["n"]].setdefault("cuts", []).append(p["cut"])
@@ -568,8 +589,141 @@ class Project:
             if k not in seen:
                 seen[k] = (audio.open_pcm(self.files[k]["pcm"]), self.files[k]["env"]) if isinstance(k, int) else (audio.open_pcm(k), None)
             return seen[k]
-        _, _, rows, marks = build.render(self.script, clips, self.gaps, self.sfx, get, dry=True, body=self.body)
-        return rows, marks
+        return *build.render(self.script, clips, self.gaps, self.sfx, get, .05 if self.fade else 0, dry=dry, body=self.body), clips
+
+    def plan(self):
+        """소리를 읽지 않고 최종 오디오의 시간만 셈한다. returns 줄별 배치표, 효과음 자리"""
+        return self.place(dry=True)[2:4] if self.clips() else ([], [])
+
+    # ---- 음악
+    def suggest(self, progress=lambda f, m: None, again=False):
+        """오프닝과 엔딩은 넣고, 중간 음악은 자리와 곡만 제안한다. 이미 만들어 둔 것이 있으면 그대로 둔다."""
+        if not self.music_on or not self.music_folders or not self.analyzed or (self.cues and not again):
+            return
+        progress(.96, "음악을 고르는 중")
+        lib, used, rows = music.songs(self.music_folders), set(), self.plan()[0]
+        body = [r["id"] for r in rows if r["type"] != "효과음" and self.script[r["id"]]["kind"] != "title"]
+        self.cues, op = [], music.opening(lib)
+        if op and body:
+            self.cue(role="open", a=body[0], b=body[0], mood=None, list=op, pick=0, on=True)
+        for c in music.places(self.script, rows):
+            ls = music.pick(lib, c["mood"][:3], used, self.ep)
+            if c["role"] == "end":              # 끝까지 이어질 만큼 긴 곡부터
+                t = {r["id"]: r for r in rows}
+                want = t[c["b"]]["e"] + music.AFTER - t[c["a"]]["s"]
+                ls.sort(key=lambda p: (music.length(p) < want, dict(lib)[p] != c["mood"][0]))
+            self.cue(**dict(c, mood=c["mood"][0]), list=ls, pick=0 if ls else None, on=c["role"] == "end" and bool(ls))
+            used |= set(ls[:1])
+        self.result = None
+
+    def cue(self, **c):
+        self._cue += 1
+        self.cues = sorted(self.cues + [dict(c, id=self._cue)], key=lambda c: (c["role"] != "open", c["a"], c["role"] == "end"))
+        return self.cues
+
+    def set_music(self, d):
+        """음악 설정과 자리마다 고른 것을 바꾼다."""
+        if "folders" in d:
+            ps = list(dict.fromkeys(os.path.abspath(os.path.expanduser(str(p).strip())) for p in d["folders"] if str(p).strip()))
+            for p in ps:
+                if not os.path.isdir(p):
+                    raise ValueError(f"폴더가 없습니다: {p}")
+            self.music_folders = ps
+        self.music_on, self.music_mix = bool(d.get("on", self.music_on)), bool(d.get("mix", self.music_mix))
+        self.music_under = min(40., max(6., float(d.get("under", self.music_under))))
+        ids = [u["id"] for u in self.script if u["kind"] in ("narr", "dlg")]
+        if d.get("add") and ids:
+            lib = music.songs(self.music_folders)
+            a = int(d["add"]) if int(d["add"]) in ids else ids[0]
+            us = [u for u in self.script if u["id"] in ids and u["id"] >= a][:15]
+            m = music.feel(us)[0][1]
+            ls = music.pick(lib, [m], (), self.ep)
+            self.cue(role="mid", a=a, b=us[-1]["id"], mood=m, list=ls, pick=0 if ls else None, on=bool(ls))
+        if "cue" in d:
+            c = next((c for c in self.cues if c["id"] == int(d["cue"])), None)
+            if c is None:
+                raise ValueError("없는 음악 자리입니다.")
+            if d.get("remove"):
+                self.cues.remove(c)
+            for k in ("a", "b"):
+                if k in d and int(d[k]) in ids:
+                    c[k] = int(d[k])
+            if c["b"] < c["a"]:
+                c["a" if "b" in d else "b"] = c["b" if "b" in d else "a"]
+            if "use" in d:
+                c["on"] = bool(d["use"]) and c["pick"] is not None
+            if "n" in d and 0 <= int(d["n"]) < len(c["list"]):
+                c["pick"], c["on"] = int(d["n"]), True
+            if d.get("mood") in music.MOODS or d.get("find"):
+                lib, now = music.songs(self.music_folders), [c["list"][c["pick"]]] if c["pick"] is not None and d.get("find") else []
+                if d.get("find"):
+                    q = effects.clean(str(d["find"])).split()
+                    got = [p for p, _ in lib if q and all(w in effects.clean(p) for w in q)][:20]
+                    if not got:
+                        raise ValueError(f"이름에 ‘{d['find']}’이(가) 들어간 곡을 찾지 못했습니다.")
+                else:
+                    c["mood"] = d["mood"]
+                    got = music.pick(lib, [d["mood"]], {x["list"][x["pick"]] for x in self.cues if x is not c and x["pick"] is not None}, self.ep)
+                    if not got:
+                        raise ValueError(f"‘{music.MOODS[d['mood']][0]}’ 분위기의 폴더를 찾지 못했습니다. 곡 이름으로 찾아 주세요.")
+                c["list"], c["pick"] = now + [p for p in got if p not in now], 0
+            self.cues.sort(key=lambda c: (c["role"] != "open", c["a"], c["role"] == "end"))
+        self.result = None
+        self.save_prefs()
+
+    def spans(self, rows):
+        """{음악 id: (시작, 끝)} 최종 오디오에서의 초"""
+        ls = [r for r in rows if r["type"] != "효과음"]
+        if not ls:
+            return {}
+        s = lambda i: next((r["s"] for r in ls if r["id"] >= i), ls[-1]["s"])
+        e = lambda i: next((r["e"] for r in reversed(ls) if r["id"] <= i), ls[0]["e"])
+        out = {}
+        for c in self.cues:
+            if c["role"] == "open":
+                out[c["id"]] = (music.FIRST, s(c["a"]) + 1)
+            elif c["role"] == "end":
+                out[c["id"]] = (s(c["a"]) - .5, ls[-1]["e"] + music.AFTER)
+            else:
+                out[c["id"]] = (s(c["a"]) - .5, max(e(c["b"]), s(c["a"]) + 5) + 2.5)
+        return out
+
+    def talk(self, clips):
+        """이 화 말소리의 크기(dB). 음악 크기를 여기에 맞춘다."""
+        q = [self.files[c["file"]]["env"][int(c["s"] * audio.FR):int(c["e"] * audio.FR)] + c.get("up", 0) for cs in clips.values() for c in cs]
+        q = np.concatenate(q) if q else np.zeros(0)
+        return float(np.median(q[q > np.percentile(q, 95) - 28])) if len(q) else -20.
+
+    def song(self, path):
+        import hashlib
+        return music.load(path, os.path.join(self.work, "files", "음악_" + hashlib.sha1(path.encode("utf-8", "surrogateescape")).hexdigest()[:16] + ".pcm"))
+
+    def sing(self, rows, clips, only=None):
+        """넣기로 한 음악 [(시작 샘플, 소리, "음악")]"""
+        if not self.music_on:
+            return []
+        at, talk, out = self.spans(rows), self.talk(clips), []
+        last = max((r["e"] for r in rows if r["type"] != "효과음"), default=0)
+        for c in self.cues:
+            if (c["id"] in only if only else c["on"]) and c["pick"] is not None and c["id"] in at:
+                s, e = at[c["id"]]
+                out.append((*music.lay(c["role"], self.song(c["list"][c["pick"]]), max(0., s), e, talk, self.music_under, last), "음악"))
+        return out
+
+    def listen_cue(self, i, part):
+        """음악이 시작하거나 끝나는 곳을 말과 함께 20초쯤"""
+        place, n, rows, _, clips = self.place()
+        s, e = self.spans(rows)[i]
+        place += self.sing(rows, clips, [i])
+        a, b = (s - 5, s + 15) if part == "a" else (e - 16, e + 3)
+        a, b = int(max(0, a) * audio.SR), int(b * audio.SR)
+        near = [(at - a, y, w) for at, y, w in place if at < b and at + len(y) > a]
+        return np.clip(build.mix(near, b - a), -1, 1)
+
+    def listen_song(self, i, n):
+        c = next(c for c in self.cues if c["id"] == i)
+        x = np.asarray(self.song(c["list"][n])[:60 * audio.SR], np.float32) / 2147483648
+        return x * min(4., .5 / max(1e-6, float(np.abs(x).max())))
 
     def issues(self, plan=None):
         """만들기 전에 물어볼 곳: 누락, 중복, 오독. t = 최종 오디오에서의 초"""
@@ -621,20 +775,15 @@ class Project:
         return list(out.items())
 
     def render(self, wav=False, fmt="wav", progress=lambda f, m: None):
-        cache = {}
-
-        def get(k):
-            if k not in cache:
-                cache[k] = (audio.open_pcm(self.files[k]["pcm"]), self.files[k]["env"]) if isinstance(k, int) \
-                    else (audio.open_pcm(k), None)
-            return cache[k]
         clips = self.clips()
         if not clips:
             raise ValueError("배치할 소리가 없습니다. 먼저 분석을 실행하세요.")
-        short = [p for p in self.pauses(clips) if p["on"]]
-        for p in short:
-            clips[p["u"]][p["n"]].setdefault("cuts", []).append(p["cut"])
-        place, n, rows, marks = build.render(self.script, clips, self.gaps, self.sfx, get, .05 if self.fade else 0, body=self.body)
+        short, up = [p for p in self.pauses(clips) if p["on"]], [x for x in self.lifts(clips) if x["on"]]
+        place, n, rows, marks, clips = self.place()
+        progress(.02, "음악을 맞추는 중")
+        tunes = self.sing(rows, clips)
+        if tunes:                               # 엔딩이 마지막 대사 뒤로 이어질 만큼
+            n = max(n, max(at + len(y) for at, y, _ in tunes) + int(music.SPARE * audio.SR))
         fmt = "mp3" if fmt == "mp3" else "wav"
         self.last = (wav, fmt)
         folder = f"{self.ep}화"
@@ -644,7 +793,7 @@ class Project:
             if re.fullmatch(rf"((\d+_)?{self.ep}화_.*|.*_{self.ep}화)\.(wav|mp3|csv|txt|pdf)", unicodedata.normalize("NFC", f)):
                 os.remove(os.path.join(d, f))
         progress(.05, "마스터 만드는 중")
-        y = build.mix(place, n)
+        y = build.mix(place + (tunes if self.music_mix else []), n)
         pk = float(np.abs(y).max())
         gain = min(1., .98 / pk) if pk > .98 else 1.   # 넘칠 때만, 모든 트랙을 똑같이 줄인다
         if gain != 1.:
@@ -687,7 +836,11 @@ class Project:
         made.append(os.path.basename(f))
         if not sound:
             monos.append(os.path.basename(f))
-        self.result = dict(mono=monos, marks=len(marks), tones=len(empty), short=len(short), files=[os.path.basename(f) for f in names],
+        if tunes:
+            f = out("음악", fmt)
+            audio.save(f, build.mix(tunes, n, None, gain))
+            made.append(os.path.basename(f))
+        self.result = dict(music=len(tunes), mixed=bool(tunes) and self.music_mix, up=len(up), mono=monos, marks=len(marks), tones=len(empty), short=len(short), files=[os.path.basename(f) for f in names],
                            tracks=made, folder=folder, dur=n / audio.SR, placed=rows, marked=marks, owners=owners)
         self.sheets()
         return self.result
@@ -747,6 +900,10 @@ class Project:
                 w.writerow([tm(p["s"]) if p else "", tm(p["e"]) if p else "",
                             "" if not p or p["gap"] is None else round(p["gap"], 2), label,
                             r["spk"], r["t"], r["page"], r["status"], r["sfx"] or ""])
+            at = self.spans(rows)
+            for c in self.cues if self.music_on else []:
+                if c["on"] and c["pick"] is not None:
+                    w.writerow([*map(tm, at[c["id"]]), "", "음악", "", "", "", ROLE[c["role"]], os.path.basename(c["list"][c["pick"]])])
 
     def missing(self):
         """만든 파일이 옮겨지거나 지워졌는지"""
@@ -785,7 +942,12 @@ class Project:
                  if set(self.cast.get(s, {}).get("eps", [])) <= {self.ep}] \
             if any(set(c["eps"]) - {self.ep} for c in self.cast.values()) else []
         plan = self.plan() if self.analyzed else ([], [])
-        return dict(name=self.name, title=self.title, cast=self.cast, fresh=fresh, changes=self.changes(),
+        at, clips = self.spans(plan[0]), self.clips() if self.analyzed else {}
+        return dict(lift=self.lift, lifts=self.lifts(clips), music=dict(on=self.music_on, mix=self.music_mix, under=self.music_under, folders=self.music_folders,
+                                moods={k: v[0] for k, v in music.MOODS.items()},
+                                cues=[dict({k: c[k] for k in ("id", "role", "a", "b", "mood", "pick", "on")}, s=at[c["id"]][0], e=at[c["id"]][1],
+                                           list=[os.path.basename(p) for p in c["list"]], moods=[music.MOODS[m][0] if (m := music.mood_of(os.path.dirname(p))) else "" for p in c["list"]]) for c in self.cues if c["id"] in at]),
+                    name=self.name, title=self.title, cast=self.cast, fresh=fresh, changes=self.changes(),
                     versions=[dict(name=v["name"], at=v["at"]) for v in self.versions], pdf=self.pdf_name, ver=os.environ.get("ABE_BUILD", ""), ep=self.ep, ep_by=self.ep_by,
                     range=[self.book.first[0], self.book.last[0]] if self.book else None, speakers=n, first=self.first, narr_mono=self.narr_mono, cast_mono=self.cast_mono, shorten=self.shorten, fade=self.fade,
                     issues=self.issues(plan), marks=plan[1], fx_on=self.fx_on, folders=self.folders, table=self.table, review=self.review,

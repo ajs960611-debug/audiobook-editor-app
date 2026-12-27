@@ -162,6 +162,8 @@ def render(script, clips, gaps, sfx, get_audio, fade=.05, dry=False, body={}):
         for k, c in enumerate(clips[u["id"]]):
             x, env = get_audio(c["file"])
             y, a, b = _cut(x, env, c["s"], c["e"], c.get("tight_s"), c.get("tight_e"), c.get("cuts", ()), fade, dry)
+            if c.get("up") and not dry:         # 작은 소리만 조금 올린다
+                y *= 10 ** (c["up"] / 20)
             if k:
                 t += int(.18 * SR)              # 이어붙인 자리
             place.append((t - a, y, u["spk"]))
