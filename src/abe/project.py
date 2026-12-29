@@ -37,6 +37,7 @@ class Project:
         self.decide = {}                        # 확인할 곳마다 고른 것: keep(그대로) / fix(고치기)
         self.shorten, self.fade = True, True    # 문장 안의 긴 쉼 줄이기, 줄인 자리에 50ms 페이드
         self.prefs = os.path.join(work, "설정.json")
+        self.diary_file = os.path.join(work, "음악기록.json")   # 곡마다 어떤 분위기로 몇 화에 썼는지 (이 컴퓨터에만 둔다)
         self.table = self.review = True         # 편집표와 검수표를 뽑을지
         self.lift = 3.                          # 작은 문장을 많아야 몇 dB까지 올릴지. 0이면 그대로
         self.music_on, self.music_mix, self.music_under, self.music_folders = True, True, 21., []   # 음악 넣기, 마스터에도 섞기, 말소리보다 얼마나 작게
@@ -616,15 +617,46 @@ class Project:
         self.cues, op = [], music.opening(lib)
         if op and body:
             self.cue(role="open", a=body[0], b=body[0], mood=None, list=op, pick=0, on=True)
-        for c in music.places(self.script, rows):
-            ls = music.pick(lib, c["mood"][:3], used, self.ep)
-            if c["role"] == "end":              # 끝까지 이어질 만큼 긴 곡부터
-                t = {r["id"]: r for r in rows}
-                want = t[c["b"]]["e"] + music.AFTER - t[c["a"]]["s"]
-                ls.sort(key=lambda p: (music.length(p) < want, dict(lib)[p] != c["mood"][0]))
+        t, diary = {r["id"]: r for r in rows}, self.diary()
+        read = [c for c in self.flow() if c["a"] in t and c["b"] in t]
+        for c in read or music.places(self.script, rows):
+            ls = music.pick(lib, c["mood"][:3], used, self.ep, diary=diary)
+            fit = set(music.pick(lib, c["mood"][:1], used, self.ep, 99, diary))         # 그 분위기의 곡 가운데 끝까지 이어질 만큼 긴 것부터
+            want = t[c["b"]]["e"] + (music.AFTER if c["role"] == "end" else 0) - t[c["a"]]["s"]
+            ls.sort(key=lambda p: (p not in fit, music.length(p) < want) if read else (music.length(p) < want, p not in fit) if c["role"] == "end" else 0)
             self.cue(**dict(c, mood=c["mood"][0]), list=ls, pick=0 if ls else None, on=bool(ls) and (c["role"] == "end" or c["clear"]))
             used |= set(ls[:1])
         self.result = None
+
+    def diary(self):
+        """{곡 이름: dict(moods, eps)}"""
+        try:
+            with open(self.diary_file, encoding="utf-8") as f:
+                d = json.load(f)
+            return {k: dict(moods=[m for m in v.get("moods", []) if m in music.MOODS], eps=[int(e) for e in v.get("eps", [])]) for k, v in d.items()}
+        except (OSError, ValueError, AttributeError, TypeError):
+            return {}
+
+    def note(self):
+        """이 화에 쓴 곡을 적어 둔다. 다음 화에서 같은 곡이 잇달아 나오지 않게 한다."""
+        d = self.diary()
+        for v in d.values():
+            v["eps"] = [e for e in v["eps"] if e != self.ep]
+        for c in self.cues:
+            if c["on"] and c["pick"] is not None and c["role"] != "open":
+                v = d.setdefault(music.key(c["list"][c["pick"]]), dict(moods=[], eps=[]))
+                v["moods"], v["eps"] = v["moods"] or [c["mood"]], sorted({*v["eps"], self.ep})
+        with open(self.diary_file + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False)
+        os.replace(self.diary_file + ".tmp", self.diary_file)
+
+    def flow(self):
+        """이 화의 감정 흐름을 미리 적어 둔 것이 프로젝트 폴더에 있으면 읽는다."""
+        try:
+            with open(os.path.join(self.home or "", "음악흐름.json"), encoding="utf-8") as f:
+                return [dict(c, read=True) for c in music.flow(self.script, json.load(f).get(str(self.ep), []))]
+        except (OSError, ValueError, AttributeError, TypeError, KeyError):
+            return []
 
     def cue(self, **c):
         self._cue += 1
@@ -647,7 +679,7 @@ class Project:
             a = int(d["add"]) if int(d["add"]) in ids else ids[0]
             us = [u for u in self.script if u["id"] in ids and u["id"] >= a][:15]
             m = music.feel(us)[0][1]
-            ls = music.pick(lib, [m], (), self.ep)
+            ls = music.pick(lib, [m], (), self.ep, diary=self.diary())
             self.cue(role="mid", a=a, b=us[-1]["id"], mood=m, list=ls, pick=0 if ls else None, on=bool(ls))
         if "cue" in d:
             c = next((c for c in self.cues if c["id"] == int(d["cue"])), None)
@@ -673,7 +705,7 @@ class Project:
                         raise ValueError(f"이름에 ‘{d['find']}’이(가) 들어간 곡을 찾지 못했습니다.")
                 else:
                     c["mood"] = d["mood"]
-                    got = music.pick(lib, [d["mood"]], {x["list"][x["pick"]] for x in self.cues if x is not c and x["pick"] is not None}, self.ep)
+                    got = music.pick(lib, [d["mood"]], {x["list"][x["pick"]] for x in self.cues if x is not c and x["pick"] is not None}, self.ep, diary=self.diary())
                     if not got:
                         raise ValueError(f"‘{music.MOODS[d['mood']][0]}’ 분위기의 폴더를 찾지 못했습니다. 곡 이름으로 찾아 주세요.")
                 c["list"], c["pick"] = now + [p for p in got if p not in now], 0
@@ -853,6 +885,8 @@ class Project:
         self.result = dict(music=len(tunes), mixed=bool(tunes) and self.music_mix, up=len(up), mono=monos, marks=len(marks), tones=len(empty), short=len(short), files=[os.path.basename(f) for f in names],
                            tracks=made, folder=folder, dur=n / audio.SR, placed=rows, marked=marks, owners=owners)
         self.sheets()
+        if tunes:
+            self.note()
         return self.result
 
     def set_sheets(self, table=None, review=None):
@@ -953,10 +987,11 @@ class Project:
             if any(set(c["eps"]) - {self.ep} for c in self.cast.values()) else []
         plan = self.plan() if self.analyzed else ([], [])
         at, clips = self.spans(plan[0]), self.clips() if self.analyzed else {}
+        diary = self.diary()
         return dict(lift=self.lift, lifts=self.lifts(clips), music=dict(on=self.music_on, mix=self.music_mix, under=self.music_under, folders=self.music_folders,
                                 moods={k: v[0] for k, v in music.MOODS.items()},
-                                cues=[dict({k: c[k] for k in ("id", "role", "a", "b", "mood", "pick", "on")}, clear=c.get("clear", True), s=at[c["id"]][0], e=at[c["id"]][1],
-                                           list=[os.path.basename(p) for p in c["list"]], moods=[music.MOODS[m][0] if (m := music.mood_of(os.path.dirname(p))) else "" for p in c["list"]]) for c in self.cues if c["id"] in at]),
+                                cues=[dict({k: c[k] for k in ("id", "role", "a", "b", "mood", "pick", "on")}, clear=c.get("clear", True), read=c.get("read", False), s=at[c["id"]][0], e=at[c["id"]][1],
+                                           list=[os.path.basename(p) for p in c["list"]], moods=[music.MOODS[m][0] if (m := music.mood_of(os.path.dirname(p)) or next(iter(diary.get(music.key(p), {}).get("moods", [])), None)) else "" for p in c["list"]]) for c in self.cues if c["id"] in at]),
                     name=self.name, title=self.title, cast=self.cast, fresh=fresh, changes=self.changes(),
                     versions=[dict(name=v["name"], at=v["at"]) for v in self.versions], pdf=self.pdf_name, ver=os.environ.get("ABE_BUILD", ""), ep=self.ep, ep_by=self.ep_by,
                     range=[self.book.first[0], self.book.last[0]] if self.book else None, speakers=n, first=self.first, narr_mono=self.narr_mono, cast_mono=self.cast_mono, shorten=self.shorten, fade=self.fade,

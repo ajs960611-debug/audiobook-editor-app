@@ -77,15 +77,71 @@ def opening(lib):
     return sorted(ps, key=lambda p: (round(abs(length(p) - 12.5)), not p.lower().endswith(".wav")))[:8]
 
 
-def pick(lib, moods, used, turn, n=10):
-    """분위기에 맞는 곡들. 이 화에서 이미 쓴 곡은 뒤로, 화마다 다른 곡부터"""
-    out = []
+def key(path):
+    """폴더가 달라도 같은 곡으로 알아보게 하는 이름"""
+    import unicodedata
+    return unicodedata.normalize("NFC", os.path.splitext(os.path.basename(path))[0]).strip().lower()
+
+
+NEAR = dict(battle="tense", grand="battle", chase="tense", mystery="calm", tense="mystery", sad="calm", fun="calm", bright="calm", calm="bright")   # 곡이 모자랄 때 이어서 보여 줄 분위기
+
+
+def pick(lib, moods, used, turn, n=10, diary=None):
+    """분위기에 맞는 곡들. diary = 곡마다 전에 쓴 분위기와 화. 이 화에서 이미 쓴 곡은 뒤로, 오래전에 쓴 곡부터"""
+    out, diary = [], diary or {}
+    past = lambda p: diary.get(key(p), {})
+    last = lambda p: max((e for e in past(p).get("eps", []) if e != turn), default=0)
     for m in moods:
-        ps = [p for p, k in lib if k == m and not NOT.search(os.path.basename(p))]
+        ps, seen = [], set()
+        for p, k in lib:
+            if (k == m or m in past(p).get("moods", [])) and key(p) not in seen and not NOT.search(os.path.basename(p)):
+                seen.add(key(p))
+                ps.append(p)
         ps = ps[turn % len(ps):] + ps[:turn % len(ps)] if ps else []
-        ps = sorted((p for p in ps if p not in out), key=lambda p: p in used)
+        # 실제로 그 분위기에 써 본 곡이 먼저, 그중 가장 오래전에 쓴 것부터. 가까운 다섯 화 안에 쓴 곡은 맨 뒤
+        ps = sorted((p for p in ps if p not in out), key=lambda p: (p in used, 0 < turn - last(p) <= 5, m not in past(p).get("moods", []), last(p)))
         out += ps[:n if len(moods) == 1 else 4]         # 첫 분위기가 틀릴 수 있어 다음 분위기의 곡도 섞어 보여 준다
     return out[:12]
+
+
+def flow(script, items):
+    """미리 읽고 적어 둔 감정 흐름을 문장 번호로 바꾼다. items: [dict(a, b, mood, at, to)] at과 to는 시작 문장과 끝 문장의 글"""
+    flat = lambda t: re.sub(r"[^가-힣a-z0-9]", "", t.lower())
+    us = [u for u in script if u["kind"] in ("narr", "dlg")]
+
+    def find(t, near):
+        ks = [u["id"] for u in us if flat(u["t"]) == flat(t)]
+        return min(ks, key=lambda i: abs(i - near)) if ks else None
+    out = []
+    for c in items:
+        a, b = find(c["at"], c["a"]), find(c["to"], c["b"])
+        if a is not None and b is not None and a <= b and c["mood"] in MOODS:       # 대본이 바뀌어 문장을 못 찾으면 쓰지 않는다
+            out.append(dict(role="mid", a=a, b=b, mood=[c["mood"], NEAR[c["mood"]]], clear=True))
+    if out and us and out[-1]["b"] >= us[-1]["id"] - 1:
+        out[-1].update(role="end", b=us[-1]["id"])
+    return out
+
+
+# 완성본 26화에서 음악이 깔린 문장과 아닌 문장을 견주어 얻은 값. 풀어 설명하는 나레이션이 이어지는 곳, 싸우는 곳, 화의 앞과 끝에 많다
+TELL = r"라 불리|라 불렀|라고 불|알려져|알려진|소문|한때|예전|오래전|그때|시절|년 전|이름|중원|무림|라 했다|이라 했|존재|유일|최고|가문|세가|때문이|이유|건물|전각|인물이"
+HABIT = [0.538, 1.06, 0.374, 0.966, 0.027, 0.758, -0.54, -0.608, 4.26, 0.784, 1.626, -3.173, 0.934, 0.607, -10.422, 0.376, -8.869, 0.066, 0.216, 1.626, 1.397, -0.05, -1.176]
+
+
+def leaning(script, us, at):
+    """문장마다 음악이 깔릴 만한 정도. at = 문장의 (시작, 끝) 초"""
+    n, end, t = len(us), at[-1][1], np.array([a for a, _ in at])
+
+    def near(v, a, b):
+        c = np.concatenate([[0], np.cumsum(v)])
+        i, j = np.clip(np.arange(n) + a, 0, n), np.clip(np.arange(n) + b, 0, n)
+        return (c[j] - c[i]) / np.maximum(1, j - i)
+    fx = {u["id"] for u in script if u["kind"] == "sfx"}
+    base = [[u["kind"] == "narr" for u in us], [len(re.findall(TELL, u["t"])) for u in us], [len(u["t"]) / 30 for u in us],
+            [(u["id"] + 1 in fx) + (u["id"] + 2 in fx) for u in us]]
+    f = [near(np.array(v, float), a, b) for v in base for a, b in ((-3, 4), (-10, 11))]
+    f += [near(np.array([len(re.findall(p, u["t"])) for u in us], float), -8, 9) for _, _, p in MOODS.values()]
+    f += [(t < 60) * 1., (t < 120) * 1., (end - t < 45) * 1., (end - t < 90) * 1., (end - t < 130) * 1., t / end]
+    return np.stack(f, 1) @ np.array(HABIT)
 
 
 def places(script, rows):
@@ -94,36 +150,19 @@ def places(script, rows):
     us = [u for u in script if u["id"] in at and u["kind"] != "title"]
     if len(us) < 8:
         return []
-    S, E = [at[u["id"]]["s"] for u in us], [at[u["id"]]["e"] for u in us]
-    cut = {u["id"] for u in script if u["kind"] == "scene" or u["brk"]}             # 장면이 바뀌는 곳
-    turn = [k for k in range(1, len(us)) if any(i in cut for i in range(us[k - 1]["id"] + 1, us[k]["id"] + 1))]
-    head = [k for k in range(1, len(us)) if us[k]["u"] != us[k - 1]["u"]]           # 문단이 시작하는 곳
-    end = E[-1]
-
-    def stop(k, long):
-        """k에서 시작한 음악이 끝날 문장: 장면이 바뀌기 전, 문단 끝"""
-        lim = next((t for t in turn if t > k), len(us))
-        ok = [h - 1 for h in head + [len(us)] if k < h <= lim and 35 <= E[h - 1] - S[k] <= long]
-        return ok[-1] if ok else lim - 1
-
-    def worth(k, j):
-        new, old = feel(us[k:j + 1]), feel(us[max(0, k - 12):k])
-        narr = np.mean([u["kind"] == "narr" for u in us[k:j + 1]])
-        return new[0][0] + .3 * (new[0][0] - dict((m, v) for v, m in old).get(new[0][1], 0)) + .15 * narr + (.2 if k in turn else 0) + (.3 if clear(us[k:j + 1]) else 0)
-    out = []
-    last = [k for k in head if 50 <= end - S[k] <= 130 and not any(t > k for t in turn)] or [k for k in head if end - S[k] <= 130][:1]
-    if last:
-        z = max(last, key=lambda k: worth(k, len(us) - 1) - abs(end - S[k] - 95) / 200)
-        out.append(dict(role="end", a=us[z]["id"], b=us[-1]["id"], mood=[m for _, m in feel(us[z:])]))
-    else:
-        z = len(us)
-    lim, had = S[z] if z < len(us) else end, []
-    for k in sorted((k for k in head if S[k] > S[0] + 20), key=lambda k: -worth(k, stop(k, 100))):
-        j = stop(k, 100)
-        if len(had) < 3 and E[j] - S[k] >= 25 and E[j] < lim - 25 and all(E[j] + 40 < S[a] or S[k] > E[b] + 40 for a, b in had):
-            had.append((k, j))
-    out += [dict(role="mid", a=us[k]["id"], b=us[j]["id"], mood=[m for _, m in feel(us[k:j + 1])], clear=clear(us[k:j + 1])) for k, j in had]
-    return sorted(out, key=lambda c: c["a"])
+    T, n = [(at[u["id"]]["s"], at[u["id"]]["e"]) for u in us], len(us)
+    v = leaning(script, us, T)
+    mid = float(np.median(v))
+    head = [k for k in range(n) if k == 0 or us[k]["u"] != us[k - 1]["u"]] + [n]            # 문단이 시작하는 곳
+    cut = {u["id"] for u in script if u["kind"] == "scene" or u["brk"]}                     # 장면이 바뀌는 곳을 넘지 않는다
+    whole = lambda a, b: not any(i in cut for i in range(us[a]["id"] + 1, us[b - 1]["id"] + 1))
+    worth = lambda a, b: (float(v[a:b].mean()) - mid) * (T[b - 1][1] - T[a][0]) ** .5
+    ends = [(worth(a, n), a, n) for a in head[:-1] if 35 <= T[-1][1] - T[a][0] <= 125]
+    had = [max([x for x in ends if whole(x[1], n)] or ends)[1:]] if ends else []
+    for _, a, b in sorted(((worth(a, b), a, b) for i, a in enumerate(head[:-1]) for b in head[i + 1:] if 30 <= T[b - 1][1] - T[a][0] <= 125 and whole(a, b)), reverse=True):
+        if len(had) < 4 and all(T[b - 1][1] + 40 < T[x][0] or T[a][0] > T[y - 1][1] + 40 for x, y in had):
+            had.append((a, b))
+    return sorted((dict(role="end" if b == n else "mid", a=us[a]["id"], b=us[b - 1]["id"], mood=[m for _, m in feel(us[a:b])], clear=clear(us[a:b])) for a, b in had), key=lambda c: c["a"])
 
 
 def load(path, out):
