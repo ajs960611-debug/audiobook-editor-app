@@ -187,8 +187,8 @@ def _tile(x, n):
     return y[:n]
 
 
-def lay(role, x, s, e, talk, under, last=None):
-    """곡을 s~e초 자리에 맞춘다. talk = 말소리 크기(dB), under = 그보다 얼마나 작게. returns 시작 샘플, 소리"""
+def lay(role, x, s, e, talk, under, last=None, fade=True):
+    """곡을 s~e초 자리에 맞춘다. talk = 말소리 크기(dB), under = 그보다 얼마나 작게, fade = 끝을 서서히 줄일지. returns 시작 샘플, 소리"""
     if role == "open":
         env = audio.envelope(x[:30 * SR])
         on = np.flatnonzero(env > env.max() - 40)
@@ -208,6 +208,8 @@ def lay(role, x, s, e, talk, under, last=None):
     if role == "end" and last is not None:              # 마지막 대사가 끝나면 앞으로 나온다
         t = np.clip((np.arange(len(y), dtype=np.float32) / SR + s - last - .3) / 1.5, 0, 1)
         y *= (10 ** (RISE * t / 20)).astype(np.float32)[:, None]
+    if not fade:                                        # 직접 줄일 수 있게 같은 크기로 끝까지. 잘린 자리에서 딱 소리만 안 나게 한다
+        fo = min(len(y), int(.01 * SR))
     if fo:
         y[-fo:] *= (np.linspace(1, 0, fo, dtype=np.float32) ** 1.5)[:, None]
     top = float(np.abs(y).max()) if len(y) else 0

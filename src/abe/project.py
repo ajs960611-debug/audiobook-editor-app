@@ -41,6 +41,7 @@ class Project:
         self.table = self.review = True         # 편집표와 검수표를 뽑을지
         self.lift = 3.                          # 작은 문장을 많아야 몇 dB까지 올릴지. 0이면 그대로
         self.music_on, self.music_mix, self.music_under, self.music_folders = True, True, 21., []   # 음악 넣기, 마스터에도 섞기, 말소리보다 얼마나 작게
+        self.music_fade = False                 # 음악 끝을 서서히 줄일지. 끄면 직접 페이더로 줄일 수 있게 같은 크기로 끝난다
         self.fx_on, self.folders = True, []     # 문맥에 맞는 효과음 넣기, 효과음을 찾을 폴더 (이 컴퓨터의 모든 프로젝트에 같이 쓴다)
         try:                                    # 다음에 켜도 고른 대로
             with open(self.prefs, encoding="utf-8") as f:
@@ -50,6 +51,7 @@ class Project:
                 self.table, self.review = d.get("table", True) is True, d.get("review", True) is True
                 self.lift, self.music_under = float(d.get("lift", 3)), float(d.get("music_under", 21))
                 self.music_on, self.music_mix = d.get("music_on", True) is True, d.get("music_mix", True) is True
+                self.music_fade = d.get("music_fade", False) is True
                 self.music_folders = [str(p) for p in d.get("music_folders", [])]
         except (OSError, ValueError, AttributeError, TypeError):
             self.narr_mono = self.cast_mono = True
@@ -68,6 +70,8 @@ class Project:
             old.pop("scene")
         if d.get("gapver", 1) < 3 and (old.get("breath_lead"), old.get("breath_tail")) == (1.0, 1.1):    # 더 재기 전의 처음 값
             del old["breath_lead"], old["breath_tail"]
+        if d.get("gapver", 1) < 5 and old.get("scene") == 3.45:         # 3초로 바꾸기 전의 처음 값
+            old.pop("scene")
         if d.get("gapver", 1) < 4 and old.get("dlg_sent") == .54:       # 여운까지 넣어 재던 때의 처음 값
             del old["dlg_sent"]
         self.gaps.update({k: float(v) for k, v in old.items() if k in self.gaps})
@@ -83,7 +87,7 @@ class Project:
         if not self.home:
             return
         p = os.path.join(self.home, "project.json")
-        d = dict(name=self.name, title=self.title, versions=self.versions, cast=self.cast, gaps=self.gaps, gapver=4,
+        d = dict(name=self.name, title=self.title, versions=self.versions, cast=self.cast, gaps=self.gaps, gapver=5,
                  first=self.first, narr_mono=self.narr_mono, cast_mono=self.cast_mono, shorten=self.shorten, fade=self.fade, opened=time.time(),
                  range=[self.book.first[0], self.book.last[0]] if self.book else None)
         with open(p + ".tmp", "w", encoding="utf-8") as f:
@@ -390,7 +394,7 @@ class Project:
     def save_prefs(self):                       # 새 프로젝트의 처음 값
         with open(self.prefs, "w", encoding="utf-8") as f:
             json.dump(dict(narr_mono=self.narr_mono, cast_mono=self.cast_mono, fx_on=self.fx_on, folders=self.folders,
-                           table=self.table, review=self.review, lift=self.lift, music_on=self.music_on, music_mix=self.music_mix,
+                           table=self.table, review=self.review, lift=self.lift, music_on=self.music_on, music_mix=self.music_mix, music_fade=self.music_fade,
                            music_under=self.music_under, music_folders=self.music_folders), f, ensure_ascii=False)
 
     def set_mono(self, narr=None, cast=None):
@@ -672,6 +676,7 @@ class Project:
                     raise ValueError(f"폴더가 없습니다: {p}")
             self.music_folders = ps
         self.music_on, self.music_mix = bool(d.get("on", self.music_on)), bool(d.get("mix", self.music_mix))
+        self.music_fade = bool(d.get("fade", self.music_fade))
         self.music_under = min(40., max(6., float(d.get("under", self.music_under))))
         ids = [u["id"] for u in self.script if u["kind"] in ("narr", "dlg")]
         if d.get("add") and ids:
@@ -749,7 +754,7 @@ class Project:
         for c in self.cues:
             if (c["id"] in only if only else c["on"]) and c["pick"] is not None and c["id"] in at:
                 s, e = at[c["id"]]
-                out.append((*music.lay(c["role"], self.song(c["list"][c["pick"]]), max(0., s), e, talk, self.music_under, last), "음악"))
+                out.append((*music.lay(c["role"], self.song(c["list"][c["pick"]]), max(0., s), e, talk, self.music_under, last, self.music_fade), "음악"))
         return out
 
     def listen_cue(self, i, part):
@@ -988,7 +993,7 @@ class Project:
         plan = self.plan() if self.analyzed else ([], [])
         at, clips = self.spans(plan[0]), self.clips() if self.analyzed else {}
         diary = self.diary()
-        return dict(lift=self.lift, lifts=self.lifts(clips), music=dict(on=self.music_on, mix=self.music_mix, under=self.music_under, folders=self.music_folders,
+        return dict(lift=self.lift, lifts=self.lifts(clips), music=dict(on=self.music_on, mix=self.music_mix, fade=self.music_fade, under=self.music_under, folders=self.music_folders,
                                 moods={k: v[0] for k, v in music.MOODS.items()},
                                 cues=[dict({k: c[k] for k in ("id", "role", "a", "b", "mood", "pick", "on")}, clear=c.get("clear", True), read=c.get("read", False), s=at[c["id"]][0], e=at[c["id"]][1],
                                            list=[os.path.basename(p) for p in c["list"]], moods=[music.MOODS[m][0] if (m := music.mood_of(os.path.dirname(p)) or next(iter(diary.get(music.key(p), {}).get("moods", [])), None)) else "" for p in c["list"]]) for c in self.cues if c["id"] in at]),
