@@ -151,6 +151,18 @@ def analyze(rec, units):
             g["j"].append(j)
         else:
             groups.append(dict(u=u, j=[j], last=pos[p] if u is not None else 0))
+    # 음성인식이 한 글자를 두 번 적어(었 었다) 이어진 한 문장이 둘로 나뉜 것은 다시 잇는다. 나눈 채로 두면 뒤쪽 말끝이 버려진다
+    k = 1
+    while k < len(groups):
+        a, m = groups[k - 1], int(groups[k]["u"] is None and len(groups[k]["j"]) <= 2)      # 사이에 낀 한두 글자까지
+        b = groups[k + m] if k + m < len(groups) else None
+        js = a["j"] + (groups[k]["j"] if m else []) + (b["j"] if b else [])
+        if b and a["u"] is not None and a["u"] == b["u"] and b["last"] > a["last"] and len(a["j"]) >= len(b["j"]) and same[js].mean() >= .8 and a["last"] - pos[path[b["j"][0]]] <= 1 \
+                and all(bt[y][0] - bt[x][1] < .12 for x, y in zip(js[len(a["j"]) - 1:], js[len(a["j"]):len(js) - len(b["j"]) + 1])):
+            a["j"], a["last"] = js, b["last"]
+            del groups[k:k + m + 1]
+        else:
+            k += 1
     # 억지로 맞춘 묶음은 '대본에 없음'으로
     for g in groups:
         if g["u"] is None:

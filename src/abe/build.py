@@ -11,7 +11,7 @@ GAPS = dict(
     narr_dlg=(1.08, "나레이션 → 대사"),
     dlg_narr=(1.10, "대사 → 나레이션"),
     dlg_dlg=(0.98, "인물 → 다른 인물"),
-    dlg_sent=(0.54, "한 인물 대사 안에서 문장 사이"),
+    dlg_sent=(0.50, "대사 안의 마침표(. ? !) 뒤"),
     pause=(0.50, "문장 안의 쉼 (이보다 길면 줄임)"),
     dots=(0.70, "문장 안의 “……” 쉼 (이보다 길면 줄임)"),
     silent=(1.04, "“……” 자리 (호흡을 찾지 못한 곳)"),
@@ -57,13 +57,13 @@ def _join(y, i, j, fade):
     return np.concatenate([y[:i - h], y[i - h:i + h] * r + y[j - h:j + h] * r[::-1], y[j + h:]])
 
 
-def _cut(x, env, s, e, tight_s, tight_e, cuts=(), fade=.05, dry=False):
+def _cut(x, env, s, e, tight_s, tight_e, cuts=(), fade=.05, dry=False, tail=.12):
     """앞뒤 여유(숨/잔향)를 조금 남겨 자르고 페이드. returns 소리, 앞여유 샘플, 뒤여유 샘플"""
     def quiet(t):                               # 이어 말한 곳은 근처에서 가장 조용한 지점
         a, b = max(0, int((t - .12) * FR)), min(len(env), int((t + .12) * FR))
         return (a + int(np.argmin(env[a:b]))) / FR if b > a else t
     s, e = quiet(s) if tight_s else s, quiet(e) if tight_e else e
-    ps, pe = (0 if tight_s else .04), (0 if tight_e else .12)
+    ps, pe = (0 if tight_s else .04), (0 if tight_e else tail)
     i0, i1 = max(0, int((s - ps) * SR)), min(len(x), int((e + pe) * SR))
     if dry:                                     # 길이만 필요할 때
         y = range(i1 - i0 - sum(int(b * SR) - int(a * SR) for a, b in cuts))
@@ -77,6 +77,22 @@ def _cut(x, env, s, e, tight_s, tight_e, cuts=(), fade=.05, dry=False):
     for a, b in sorted(cuts, reverse=True):     # 문장 안의 긴 쉼. 페이드를 꺼도 '틱' 소리는 나지 않게 2ms는 겹친다
         y = _join(y, int(a * SR) - i0, int(b * SR) - i0, fade or .002)
     return y, int(s * SR) - i0, i1 - int(e * SR)
+
+
+def fade_end(env, th, e, stop, most=.8):
+    """e초에 끝난 말의 여운이 잦아드는 데 걸리는 시간(초). 기준보다 작아져도 끊기지 않고 이어지는 소리는 말끝으로 본다."""
+    a, b = int(e * FR), int(min(e + most, stop) * FR)
+    near = env[a:int((e + 1.5) * FR)]
+    if b <= a or not len(near):
+        return .12
+    low = max(th - 18, float(np.percentile(near, 5)) + 6)       # 녹음에 깔린 잡음보다는 커야 한다
+    q = np.flatnonzero(env[a:b] > low)
+    n = 0
+    for k in q:
+        if k - n > .05 * FR:                    # 끊겼다가 다시 나는 것은 다음 말 앞의 숨
+            break
+        n = k
+    return float(max(.12, min(most, n / FR + .05)))
 
 
 def _slots(items, gap, g, sfx, get_audio, dry, body={}):
@@ -130,7 +146,7 @@ def render(script, clips, gaps, sfx, get_audio, fade=.05, dry=False, body={}):
     g = dict(DEFAULTS, **{k: float(v) for k, v in gaps.items()})
     place, rows, marks = [], [], []
     t = int(g["head"] * SR)
-    prev, between = None, []
+    prev, between, rest = None, [], 0
 
     def put(slots):
         for m, at, n, y in slots:
@@ -155,19 +171,22 @@ def render(script, clips, gaps, sfx, get_audio, fade=.05, dry=False, body={}):
                     gap = max(gap, g["scene"]) + g["sfx"]
                 gap, slots = _slots(items, gap, g, sfx, get_audio, dry, body)
                 put(slots)
+            if kind == "dlg_sent":              # 여운이 끝난 뒤부터 다음 소리까지를 잰다
+                t += rest + (0 if clips[u["id"]][0].get("tight_s") else int(.04 * SR))
             t += int(round(gap * SR))
         else:
             kind, gap = None, None
         s0 = t
         for k, c in enumerate(clips[u["id"]]):
             x, env = get_audio(c["file"])
-            y, a, b = _cut(x, env, c["s"], c["e"], c.get("tight_s"), c.get("tight_e"), c.get("cuts", ()), fade, dry)
+            y, a, b = _cut(x, env, c["s"], c["e"], c.get("tight_s"), c.get("tight_e"), c.get("cuts", ()), fade, dry, c.get("tail", .12))
             if c.get("up") and not dry:         # 작은 소리만 조금 올린다
                 y *= 10 ** (c["up"] / 20)
             if k:
                 t += int(.18 * SR)              # 이어붙인 자리
             place.append((t - a, y, u["spk"]))
             t += len(y) - a - b
+            rest = b
         rows.append(dict(id=u["id"], s=s0 / SR, e=t / SR, gap=gap, type=kind))
         prev, between = u, []
     last = [m for m in between if m["kind"] == "sfx"] if prev is not None else []

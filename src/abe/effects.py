@@ -19,15 +19,21 @@ KINDS = dict(
     clang=("쇠가 부딪치는 소리", r"채앵|챙|까앙|깡|카앙|캉|쨍|챠앙", r"부딪|막[았아]|쳐 ?내|튕|" + SWORD,
            [r"swrd.*(clash|clang|parry)", r"swrd.*sword (fight )?hit", r"sword.*(clash|clang|parry)", r"sword.*hit", r"칼.*(부딪|챙)"], r"laser|wood|shield|body|gore|flesh|fencing", 1.2, 0),
     swing=("검이 공기를 가르는 소리", r"휘|부웅|붕|슈|쉬|쉐|쌔|핏|피잉|슉", SWORD + r"|허공|봉을|빗자루|검풍|검기|날카로",
-           [r"sword.*(whoosh|swing|swish)", r"(whsh|swsh|whoosh|swish).*(sword|blade|katana)", r"(katana|blade).*(whoosh|swing)", r"칼.*휘두"], r"laser|flame|fire|magic|hit|sci ?fi|growl", .8, 0),
+           [r"sword.*(whoosh|swing|swish)", r"(whsh|swsh|whoosh|swish).*(sword|blade|katana)", r"(katana|blade).*(whoosh|swing)", r"칼.*휘두"], r"laser|flame|fire|magic|hit|sci ?fi|growl|sheath|draw", .8, 0),
     throw=("빠르게 던지는 소리", r"휘익|휙|슈|쉬|핏|팟|파앗", r"던[지져졌]|날아[오왔가갔]|날[렸려]|쏘|밀쳐|밀쳤|비수|화살|암기",
            [r"(whsh|swsh|whoosh|swish).*(throw|projectile|fast|quick|short)", r"throw.*(whoosh|knife|spear)", r"arrow.*(whoosh|by|fly)", r"던지"], r"fire|flame|magic|sci ?fi|liquid|water|metal|growl|monster|spaceship", .6, 0),
     darts=("빠르게 연달아 스치는 소리", r"팟팟|파파|슈슈|샤샥|휘릭휘릭|팍팍", r"사라[지졌]|비수|움직|빠르",
            [r"(whsh|swsh|whoosh|swish).*(sequence|multi|several|series|flurry)", r"(whsh|swsh|whoosh|swish).*(fast|quick|short)"], r"bats|rope|umbrella|lasso|fire|flame|magic|sci ?fi|liquid|water|growl|monster|metal", 1.1, 1),
     leap=("몸이 빠르게 움직이는 소리", r"휘익|휘리릭|휘릭|휙|파앗|팟|타앗|스르르|샤|스슥|슈|스륵", r"신형|내려[서섰]|뛰[어었]|솟구|달려|뒤를|돌아[서섰보봤]|움직|잡[고았]|들어[갔섰]|흩어|사라|나타|목을",
           [r"clothflp.*(whoosh|short|fast|movement)", r"cloth.*(whoosh|swish|flap)", r"(whsh|swsh|whoosh|swish).*(body|cloth|cape|air|short)", r"옷.*(펄럭|휙)"], r"fire|flame|magic|sci ?fi|liquid|water|growl|monster|metal|flag|sail", .6, 0),
+    appear=("스르르 나타나거나 사라지는 소리", r"스륵|스르|스윽|사르르", r"나타[나났난]|사라[지졌진]|생겨[나났]|흐려[지졌]",
+            [r"(magic|spell).*(vanish|disappear|teleport)", r"(vanish|disappear)", r"(magic|fantasy|ghost|spirit).*whoosh.*(soft|slow|sweetener)", r"whoosh.*(soft|gentle|slow)"],
+            r"voice|water|bubble|chant|group|select|door|horror|ignition|burst|fire|card|zip|ramp|charge|rise|synthetic|torch|pillow|bamboo|flabby|liquid|electric|car ", 1.2, 0),
+    treefall=("베인 나무가 넘어가는 소리", r"스륵|스르|우지끈|콰직|우수수|쏴아|쿠웅|우르르", r"(?:나무|숲|죽림|가지)\S*.*(?:베[어었]|넘어|쓰러|부러|사라[지졌]|잘[려렸])",
+              [r"(tree|bamboo).*(fall|topple)", r"(branch|leaves).*(fall|crash)", r"wood.*(stick|piece|plank)s?.*fall", r"(tree|foliage|bush|branch).*(rustle|movement)"],
+              r"water|metal|concrete|street|basket|rock|mine|axe|saw|scaffold|snow|bottle|wet|soaked|amb|glass|explosion|timbers", 2., 0),
     burst=("공기가 터지는 소리", r"파앗|파앙|팡|펑|파아|팍|퍼엉|타앗", r"공기|터[져지졌]|폭발|기운|내력|충격파|사기",
-           [r"(whsh|whoosh).*(burst|blast)", r"^airbrst", r"(whsh|whoosh).*(impact|hit)", r"air.*(burst|blast|punch)", r"(shock ?wave|sonic boom)", r"impact.*(air|whoosh)"], r"tonal|metallic|zap|creature|trailer|synth|spark|piano|blaster|magpoof|jet|torpedo|nailer|hydraulic|gearbox|fire|electric|sci ?fi|paintball|jelly|screech|swell|balloon|compress|machine|gun|nose|car |door|human|hiss|water|underwater|pump|robot|retro|cartoon", 1., 0),
+           [r"(whsh|whoosh).*(burst|blast)", r"^airbrst", r"(whsh|whoosh).*(impact|hit)", r"air.*(burst|blast|punch)", r"(shock ?wave|sonic boom)", r"impact.*(air|whoosh)"], r"tonal|metallic|zap|creature|trailer|synth|spark|piano|blaster|magpoof|jet|torpedo|nailer|hydraulic|gearbox|fire|electric|sci ?fi|paintball|jelly|screech|swell|balloon|compress|machine|gun|nose|car |door|human|hiss|water|underwater|gum|plastic|stream|pump|robot|retro|cartoon", 1., 0),
     boom=("크게 터지는 소리", r"콰|쾅|쿠우|쿠웅|펑|퍼엉", r"굉음|폭발|먼지|충격|파동|무공|터[져지졌]|흔들|부서|창을|내력",
           [r"expl.*(large|big|huge|debris|distant)", r"explosion.*(debris|large|medium)", r"impact.*(big|huge|heavy|large|deep)", r"폭발"], r"hiss|indoor|water|gun|sci ?fi|missile|cartoon|firework|laser|small|tiny|toy|retro|bubble|howl", 1.9, 0),
     thunder=("천둥소리", r"우르르?릉|콰쾅|콰르르?릉|구르르?릉|우르르|쿠르르?릉", r"천둥|벼락|번개|하늘|비가|빗줄기",
@@ -107,6 +113,13 @@ def guess(script, i):
     w = u["t"]
     if re.search(QUIET, w):
         return None, "소리보다는 모습을 적은 말입니다."
+    if re.search(r"스륵|스르", w):              # 같은 말이라도 무엇이 그랬는지에 따라 다른 소리다
+        one = [script[i + d]["t"] for d in (1, -1) if 0 <= i + d < len(script)]
+        for k, not_ in (("treefall", r"^$"), ("appear", r"신형|걸음|발[을이]|검[을이]|문[을이]")):
+            for t in one if k == "treefall" else one[:1]:
+                m = re.search(KINDS[k][2], t)
+                if m and not re.search(not_, t):
+                    return k, re.search(r"\S*" + re.escape(m[0].split()[-1]) + r"\S*", t)[0].strip("“”‘’.,…!?")
     near = [(script[i + d]["t"], v) for d, v in ((1, 1.6), (-1, 1.), (2, .7), (-2, .4)) if 0 <= i + d < len(script)]
     first = next((k for a, k in SAME if a in w), None)
     best = None
@@ -140,8 +153,78 @@ def listing(folders, progress=lambda n: None):
     return out
 
 
-def find(names, kind, n=12):
-    """names: [(경로, 다듬은 파일 이름, 다듬은 경로)]. 종류에 맞는 파일을 좋은 순서로"""
+# 앞뒤 문장에서 읽은 특징: (이름, 대본의 말, 맞는 파일 이름, 어긋나는 파일 이름)
+TRAITS = dict(
+    far=("먼 곳", r"멀리|저편|저 멀|먼 곳|아득", r"distant|far", r"close"),
+    hard=("세게", r"강[하한렬]|세[차찬게]|거[대세]|엄청|굉음|힘껏|크게|둔탁|터[져졌]|몰아[치쳤]", r"hard|heavy|large|big|huge|strong|loud", r"soft|light|small|tiny|gentle|subtle"),
+    soft=("가볍게", r"가볍|살짝|조용|슬쩍|슬그머니|천천|부드|살며시", r"soft|light|small|gentle|subtle", r"hard|heavy|large|big|huge|massive"),
+    fast=("빠르게", r"빠르|빨리|순식간|순간|재빨|급[히하]|단번|눈 깜", r"fast|quick|short", r"slow|long"),
+    slow=("느리게", r"천천|느릿|느긋|서서히|한참", r"slow|long", r"fast|quick|short"),
+    sharp=("날카롭게", r"날카|예리", r"sharp|thin|high|shing", r"dull|blunt|bass"),
+    many=("여러 번", r"연달|연이어|잇달|두 번|여러 번|사방", r"multi|double|triple|flurry|several|complex", r"single|one shot"),
+    bamboo=("대나무", r"대나무|죽림", r"bamboo|wood|branch|leaves", r"metal|concrete|water"),
+    wood=("나무", r"(?<!대)나무|숲|탁자|침상|의자|마루", r"wood|table|tree|branch", r"metal|concrete|water"),
+    dirt=("흙먼지", r"먼지|흙|땅|바닥", r"dirt|dust|ground|debris|earth", r"metal|water|glass|snow"),
+    rock=("돌", r"바위|돌[이을덩]|벽[이을]|석[벽문]", r"stone|rock|debris|concrete", r"water|glass|snow"),
+    flesh=("몸", r"가슴|심장|어깨|목을|살을|배를|얼굴", r"flesh|body|gore|face", r"wood|metal|stone"),
+    cup=("술잔", r"술잔|찻잔|잔[을이에]", r"cup|mug|ceramic|bowl", r"book|wood"),
+    book=("책", r"책[을이]|서책|비급|덮었", r"book", r"cup|mug|bowl"),
+)
+
+
+def traits(script, i, kind=None):
+    """returns {특징: 무게}. 바로 앞뒤 문장을 가장 믿는다. 느낌표는 세게, 말줄임표는 여리게"""
+    w, got = script[i]["t"], {}
+    for d, v in ((1, 1.), (-1, .7), (2, .4)):
+        if 0 <= i + d < len(script) and script[i + d]["kind"] in ("narr", "dlg"):
+            for k, (_, p, *_) in TRAITS.items():
+                if re.search(p, script[i + d]["t"]):
+                    got[k] = max(got.get(k, 0), v)
+    if "!" in w:
+        got["hard"] = max(got.get("hard", 0), .6)
+    elif "…" in w and "hard" not in got:
+        got["soft"] = max(got.get("soft", 0), .5)
+    if re.search(r"(\S{1,2})\1", re.sub(r"[^가-힣]", "", w)) and " " in w.strip():
+        got["many"] = max(got.get("many", 0), .7)
+    for a, b in (("hard", "soft"), ("fast", "slow")):       # 서로 반대면 더 가까운 문장을 따른다
+        if a in got and b in got:
+            del got[a if got[a] < got[b] else b]
+    got = {k: v for k, v in got.items() if k not in STUFF or kind is None or kind in STUFF[k].split()}
+    if got.get("far", 0) < 1:
+        got.pop("far", None)
+    return got
+
+
+# 무엇에 닿은 소리인지가 중요한 종류에만 재료를 따진다. 바람 가르는 소리나 옷 소리에는 쓰지 않는다
+STUFF = dict(bamboo="slash treefall snap beat quake", wood="treefall fall thud tap beat door slide creak knock steps snap tear", dirt="boom quake fall thud roll steps stop beat",
+             rock="boom quake thud slide tear roll", flesh="stab hit slash", cup="tap pour", book="tap")
+
+
+def tell(got):
+    return ", ".join(TRAITS[k][0] for k, v in sorted(got.items(), key=lambda t: -t[1]) if v >= .6)
+
+
+def rank(pool, got, n=12):
+    """후보를 특징에 맞는 순서로 다시 세운다. 번호만 다른 형제 파일로 목록이 차지 않게 한다."""
+    good = [(re.compile(rf"\b(?:{TRAITS[k][2]})"), re.compile(rf"\b(?:{TRAITS[k][3]})"), v) for k, v in got.items()]
+    near = re.compile(TRAITS["far"][2]) if "far" not in got else None
+    out = []
+    for base, name, path in pool:
+        s = base - sum(.9 * v if g.search(name) else -.6 * v if b.search(name) else 0 for g, b, v in good)
+        out.append((s + (1.2 if near and near.search(name) else 0), path))      # 멀다는 말이 없으면 가까운 소리로
+    fam, res = {}, []
+    for _, p in sorted(out):
+        k = re.sub(r"\d+", "", clean(os.path.basename(p)))
+        fam[k] = fam.get(k, 0) + 1
+        if fam[k] <= 2:
+            res.append(p)
+            if len(res) == n:
+                break
+    return res
+
+
+def pool(names, kind):
+    """names: [(경로, 다듬은 파일 이름, 다듬은 경로)]. 종류에 맞는 파일 모두 [(기본 점수(작을수록 좋음), 이름, 경로)]"""
     _, _, _, pats, no, *_ = KINDS[kind]
     no, never, pats = re.compile(no), re.compile(NEVER), [re.compile(p) for p in pats]
     out, seen = [], set()
@@ -151,15 +234,9 @@ def find(names, kind, n=12):
                 if name in seen or no.search(name) or never.search(full):
                     break
                 seen.add(name)
-                out.append((r - (.6 if "b00m" in name or "boom" in full else 0) + len(name) / 200, path))
+                out.append((r - (.6 if "b00m" in name or "boom" in full else 0) + len(name) / 200, name, path))
                 break
-    fam, res = {}, []                           # 번호만 다른 형제 파일로 목록이 차지 않게
-    for _, p in sorted(out):
-        k = re.sub(r"\d+", "", clean(os.path.basename(p)))
-        fam[k] = fam.get(k, 0) + 1
-        if fam[k] <= 3:
-            res.append(p)
-    return res[:n]
+    return out
 
 
 def search(names, text, n=20):
@@ -211,7 +288,7 @@ def body(y):
 LONGEST = 1.     # 완성본에서 긴 효과음은 이쯤부터 다음 말 밑으로 깔린다
 
 
-def cut(path, length, many, loud):
+def cut(path, length, many, loud, far=False):
     """효과음 파일에서 쓸 만큼만 잘라 말소리에 맞는 크기로. 소리가 없으면 None"""
     raw = audio._run([audio.ffmpeg(), "-v", "error", "-nostdin", "-t", "30", "-i", path, "-vn", "-ac", "2", "-ar", str(SR), "-f", "f32le", "-"])
     x = np.frombuffer(raw[:len(raw) // 8 * 8], np.float32).reshape(-1, 2)
@@ -233,12 +310,16 @@ def cut(path, length, many, loud):
     fi, fo = min(len(y), int(.003 * SR)), min(len(y), int((.06 if ends else min(.6, length * .4)) * SR))
     y[:fi] *= np.linspace(0, 1, fi, dtype=np.float32)[:, None]
     y[-fo:] *= (np.linspace(1, 0, fo, dtype=np.float32) ** 1.5)[:, None]
+    if far:                                     # 멀리서 난 소리: 높은 소리를 깎고 더 작게
+        f = np.fft.rfftfreq(len(y), 1 / SR)[:, None]
+        y = np.fft.irfft(np.fft.rfft(y, axis=0) / np.sqrt(1 + (f / 2500) ** 2), len(y), axis=0).astype(np.float32)
+        loud -= 5
     y *= 10 ** ((loud - level(y)[0]) / 20)
     top = float(np.abs(y).max())
     return y * min(1., .8 / top) if top else None
 
 
-def best(paths, kind, used=()):
+def best(paths, kind, used=(), sudden=False):
     """후보 가운데 길이가 알맞고 아직 쓰지 않은 것의 번호"""
     want, many = KINDS[kind][5], KINDS[kind][6]
     if kind == "scene":
@@ -251,7 +332,8 @@ def best(paths, kind, used=()):
             y = cut(paths[r], want, many, -20.)
         except RuntimeError:
             y = None
-        return (99. if y is None else .12 * r + 1.5 * abs(np.log2(max(.05, len(y) / SR) / want)) + (2. if paths[r] in used else 0), r)
+        late = np.argmax(level(y)[1]) / max(1, len(level(y)[1])) if sudden and y is not None else 0     # 느낌표가 붙은 소리는 바로 터져야 한다
+        return (99. if y is None else .8 * max(0, late - .35) + .12 * r + 1.5 * abs(np.log2(max(.05, len(y) / SR) / want)) + (2. if paths[r] in used else 0), r)
     with ThreadPoolExecutor(4) as ex:
         sc = list(ex.map(score, range(min(10, len(paths)))))
     v, r = min(sc, default=(99., 0))
@@ -261,5 +343,5 @@ def best(paths, kind, used=()):
 # 말소리보다 얼마나 크게 (dB). 완성본에서 잰 값
 LOUD = {None: -5.}
 for _v, _ks in ((3., "scene"), (0., "clang burst boom door thud thunder quake knock bell"), (-3.5, "swing leap energy darts throw clap beat"),
-                (-9., "cloth stop steps slide fall creak drip grip heart trot swinging sweep stomach"), (-14., "wind waterfall rain rush crowd pour hum light")):
+                (-9., "appear cloth stop steps slide fall creak drip grip heart trot swinging sweep stomach"), (-14., "wind waterfall rain rush crowd pour hum light")):
     LOUD.update(dict.fromkeys(_ks.split(), _v))

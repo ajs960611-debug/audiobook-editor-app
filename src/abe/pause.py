@@ -21,7 +21,7 @@ def where(text, words, t):
     return idx[m - 1] + 1 if m else 0, idx[m] if m < len(idx) else len(text)
 
 
-def trim(env, th, a, b, keep):
+def trim(env, th, a, b, keep, low=3):
     """쉼 [a, b]초를 keep초로 줄이려면 덜어 낼 구간. 소리가 섞여 있으면 건드리지 않는 만큼만. 없으면 None"""
     keep = max(.12, keep)
     i, j = int(a * FR), int(b * FR)
@@ -29,7 +29,7 @@ def trim(env, th, a, b, keep):
     n, lead, tail = len(e), int(min(.1, keep * .4) * FR), int(min(.06, keep * .3) * FR)
     h = max(1, int(.025 * FR))
     loud = np.array([e[max(0, k - h):k + h].max() for k in range(n)]) if n else e
-    hit = np.r_[0, np.cumsum(e > th - 3)]
+    hit = np.r_[0, np.cumsum(e > th - low)]
     r = n - int(keep * FR)
     while r >= .08 * FR:
         c = np.arange(lead, n - tail - r)
@@ -63,7 +63,7 @@ def find(script, clips, recs, envs, gaps):
                 keep = gaps["dots" if re.search(r"…|\.\.", u["t"][p:q]) else "pause"]
                 if b - a <= keep + SLACK:
                     continue
-                cut = trim(envs[c["file"]], rec["th"], a, b, keep)
+                cut = trim(envs[c["file"]], rec["th"], a, b, keep, 9 if u["kind"] == "dlg" else 3)      # 대사는 작게 잦아드는 소리도 남긴다
                 if cut:
                     out.append(dict(key=f"{c['file']}:{a:.2f}", u=u["id"], n=n, file=c["file"], s=c["s"], e=c["e"],
                                     was=b - a, now=b - a - cut[1] + cut[0], a=p, b=q, cut=cut))

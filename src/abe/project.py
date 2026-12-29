@@ -67,6 +67,8 @@ class Project:
             old.pop("scene")
         if d.get("gapver", 1) < 3 and (old.get("breath_lead"), old.get("breath_tail")) == (1.0, 1.1):    # 더 재기 전의 처음 값
             del old["breath_lead"], old["breath_tail"]
+        if d.get("gapver", 1) < 4 and old.get("dlg_sent") == .54:       # 여운까지 넣어 재던 때의 처음 값
+            del old["dlg_sent"]
         self.gaps.update({k: float(v) for k, v in old.items() if k in self.gaps})
         self.first, self.narr_mono = d.get("first") is True, d.get("narr_mono", self.narr_mono) is True
         self.cast_mono = d.get("cast_mono", self.cast_mono) is True
@@ -80,7 +82,7 @@ class Project:
         if not self.home:
             return
         p = os.path.join(self.home, "project.json")
-        d = dict(name=self.name, title=self.title, versions=self.versions, cast=self.cast, gaps=self.gaps, gapver=3,
+        d = dict(name=self.name, title=self.title, versions=self.versions, cast=self.cast, gaps=self.gaps, gapver=4,
                  first=self.first, narr_mono=self.narr_mono, cast_mono=self.cast_mono, shorten=self.shorten, fade=self.fade, opened=time.time(),
                  range=[self.book.first[0], self.book.last[0]] if self.book else None)
         with open(p + ".tmp", "w", encoding="utf-8") as f:
@@ -309,7 +311,7 @@ class Project:
     def cut_fx(self, sid, n):
         f = self.fx[sid]
         _, _, _, _, _, length, many = effects.KINDS[f["kind"] or "swing"]
-        y = effects.cut(f["list"][n], length, many, self.speech() + effects.LOUD.get(f["kind"], effects.LOUD[None]))
+        y = effects.cut(f["list"][n], length, many, self.speech() + effects.LOUD.get(f["kind"], effects.LOUD[None]), f.get("far"))
         if y is None:
             raise ValueError("소리가 없는 파일입니다. 다른 것을 골라 주세요.")
         return y
@@ -347,11 +349,12 @@ class Project:
                 continue
             kind, why = effects.guess(self.script, i)
             if kind and kind not in found:
-                found[kind] = effects.find(names, kind)
-            self.fx[sid] = dict(kind=kind, why=why, list=list(found.get(kind, [])), pick=None)
+                found[kind] = effects.pool(names, kind)
+            t = effects.traits(self.script, i, kind) if kind else {}
+            self.fx[sid] = dict(kind=kind, why=why, list=effects.rank(found.get(kind, []), t), pick=None, far=bool(t.get("far")), like=effects.tell(t))
             if mine or sid in self.blank or not kind:
                 continue
-            n = effects.best(self.fx[sid]["list"], kind, used)
+            n = effects.best(self.fx[sid]["list"], kind, used, "!" in self.script[i]["t"])
             if n is not None:
                 self.use_fx(sid, n)
                 used.add(self.fx[sid]["list"][n])
@@ -549,6 +552,13 @@ class Project:
                 c[-1]["e"], c[-1]["tight_e"] = x["e"], False
             else:
                 c.append(piece)
+        kind = {u["id"]: u["kind"] for u in self.script}
+        for i, cs in out.items():               # 작아지며 끝나는 대사가 잘리지 않게
+            for c in cs if kind[i] == "dlg" else []:
+                rec = self.recs.get(c["file"])
+                if rec and not c.get("tight_e"):
+                    stop = min((r[0] for r in rec["runs"] if r[0] > c["e"] + .01), default=1e9) - .04
+                    c["tail"] = build.fade_end(self.files[c["file"]]["env"], rec["th"], c["e"], stop)
         return out
 
     def pauses(self, clips):
@@ -565,7 +575,7 @@ class Project:
         c, f = clips[p["u"]][p["n"]], self.files[p["file"]]
         cuts = [q["cut"] for q in self.pauses(clips) if (q["u"], q["n"]) == (p["u"], p["n"]) and (q["on"] or q["key"] == key)]
         return build._cut(audio.open_pcm(f["pcm"]), f["env"], c["s"], c["e"], c.get("tight_s"), c.get("tight_e"),
-                          cuts, .05 if self.fade else 0)[0]
+                          cuts, .05 if self.fade else 0, tail=c.get("tail", .12))[0]
 
     def lifts(self, clips):
         """올릴 작은 문장들. on=False는 그대로 두기로 한 것"""
@@ -612,7 +622,7 @@ class Project:
                 t = {r["id"]: r for r in rows}
                 want = t[c["b"]]["e"] + music.AFTER - t[c["a"]]["s"]
                 ls.sort(key=lambda p: (music.length(p) < want, dict(lib)[p] != c["mood"][0]))
-            self.cue(**dict(c, mood=c["mood"][0]), list=ls, pick=0 if ls else None, on=c["role"] == "end" and bool(ls))
+            self.cue(**dict(c, mood=c["mood"][0]), list=ls, pick=0 if ls else None, on=bool(ls) and (c["role"] == "end" or c["clear"]))
             used |= set(ls[:1])
         self.result = None
 
@@ -930,7 +940,7 @@ class Project:
 
     def fx_row(self, sid):
         f = self.fx.get(sid)
-        return f and dict(name=effects.KINDS[f["kind"]][0] if f["kind"] else "", why=f["why"], pick=f["pick"],
+        return f and dict(name=effects.KINDS[f["kind"]][0] if f["kind"] else "", why=f["why"], like=f.get("like", ""), pick=f["pick"],
                           list=[os.path.basename(p) for p in f["list"]])
 
     def state(self):
@@ -945,7 +955,7 @@ class Project:
         at, clips = self.spans(plan[0]), self.clips() if self.analyzed else {}
         return dict(lift=self.lift, lifts=self.lifts(clips), music=dict(on=self.music_on, mix=self.music_mix, under=self.music_under, folders=self.music_folders,
                                 moods={k: v[0] for k, v in music.MOODS.items()},
-                                cues=[dict({k: c[k] for k in ("id", "role", "a", "b", "mood", "pick", "on")}, s=at[c["id"]][0], e=at[c["id"]][1],
+                                cues=[dict({k: c[k] for k in ("id", "role", "a", "b", "mood", "pick", "on")}, clear=c.get("clear", True), s=at[c["id"]][0], e=at[c["id"]][1],
                                            list=[os.path.basename(p) for p in c["list"]], moods=[music.MOODS[m][0] if (m := music.mood_of(os.path.dirname(p))) else "" for p in c["list"]]) for c in self.cues if c["id"] in at]),
                     name=self.name, title=self.title, cast=self.cast, fresh=fresh, changes=self.changes(),
                     versions=[dict(name=v["name"], at=v["at"]) for v in self.versions], pdf=self.pdf_name, ver=os.environ.get("ABE_BUILD", ""), ep=self.ep, ep_by=self.ep_by,

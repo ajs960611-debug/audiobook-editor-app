@@ -56,6 +56,13 @@ def feel(units):
     return sorted(((len(re.findall(p, t)) / max(6, len(units)), k) for k, (_, _, p) in MOODS.items()), reverse=True)
 
 
+def clear(units):
+    """분위기를 나타내는 말이 충분하고 한쪽으로 뚜렷한지"""
+    (a, _), (b, _) = feel(units)[:2]
+    n = max(6, len(units))
+    return a * n > 2.5 and (a - b) * n > 1.5
+
+
 def length(path):
     """곡 길이(초). 알 수 없으면 0"""
     import subprocess
@@ -102,7 +109,7 @@ def places(script, rows):
     def worth(k, j):
         new, old = feel(us[k:j + 1]), feel(us[max(0, k - 12):k])
         narr = np.mean([u["kind"] == "narr" for u in us[k:j + 1]])
-        return new[0][0] + .3 * (new[0][0] - dict((m, v) for v, m in old).get(new[0][1], 0)) + .15 * narr + (.2 if k in turn else 0)
+        return new[0][0] + .3 * (new[0][0] - dict((m, v) for v, m in old).get(new[0][1], 0)) + .15 * narr + (.2 if k in turn else 0) + (.3 if clear(us[k:j + 1]) else 0)
     out = []
     last = [k for k in head if 50 <= end - S[k] <= 130 and not any(t > k for t in turn)] or [k for k in head if end - S[k] <= 130][:1]
     if last:
@@ -115,7 +122,7 @@ def places(script, rows):
         j = stop(k, 100)
         if len(had) < 3 and E[j] - S[k] >= 25 and E[j] < lim - 25 and all(E[j] + 40 < S[a] or S[k] > E[b] + 40 for a, b in had):
             had.append((k, j))
-    out += [dict(role="mid", a=us[k]["id"], b=us[j]["id"], mood=[m for _, m in feel(us[k:j + 1])]) for k, j in had]
+    out += [dict(role="mid", a=us[k]["id"], b=us[j]["id"], mood=[m for _, m in feel(us[k:j + 1])], clear=clear(us[k:j + 1])) for k, j in had]
     return sorted(out, key=lambda c: c["a"])
 
 
