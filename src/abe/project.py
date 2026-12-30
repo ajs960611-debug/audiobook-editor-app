@@ -794,15 +794,17 @@ class Project:
                 out.append((*music.lay(c["role"], self.song(c["list"][c["pick"]]), max(0., s), e, talk, self.music_under, last, self.music_fade), "음악"))
         return out
 
-    def listen_cue(self, i, part):
-        """음악이 시작하거나 끝나는 곳을 말과 함께 20초쯤"""
-        place, n, rows, _, clips = self.place()
+    def listen_cue(self, i, talk):
+        """음악이 깔린 구간 전체. talk=True면 최종 오디오처럼 말과 함께, 아니면 곡만 듣기 좋은 크기로. 둘의 시간은 똑같다."""
+        if talk:
+            place, _, rows, _, clips = self.place()
+        else:
+            place, rows, clips = [], self.plan()[0], self.clips()
         s, e = self.spans(rows)[i]
+        a, b = int(max(0, s) * audio.SR), int(e * audio.SR)
         place += self.sing(rows, clips, [i])
-        a, b = (s - 5, s + 15) if part == "a" else (e - 16, e + 3)
-        a, b = int(max(0, a) * audio.SR), int(b * audio.SR)
-        near = [(at - a, y, w) for at, y, w in place if at < b and at + len(y) > a]
-        return np.clip(build.mix(near, b - a), -1, 1)
+        y = build.mix([(at - a, y, w) for at, y, w in place if at < b and at + len(y) > a], b - a)
+        return np.clip(y if talk else y * min(30., .5 / max(1e-6, float(np.abs(y).max()))), -1, 1)
 
     def listen_song(self, i, n):
         c = next(c for c in self.cues if c["id"] == i)

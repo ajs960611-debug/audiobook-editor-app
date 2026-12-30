@@ -18,6 +18,7 @@ shutil.rmtree(os.path.join(WORK, "files"), ignore_errors=True)
 os.makedirs(os.path.join(WORK, "files"))
 os.makedirs(BOOKS, exist_ok=True)
 LOCK = threading.RLock()
+TUNES, TUNING = {}, threading.Lock()          # 음악 구간 듣기: 재생바로 옮겨 다녀도 다시 만들지 않게 최근 것만 남겨 둔다
 JOB = dict(run=False, f=0, msg="", err="", note="", n=0)
 
 
@@ -165,6 +166,15 @@ def save_copy(names, folder=None, src=None):
     return os.path.basename(dst if folder else last)
 
 
+def wav(x):
+    """x: int32 (n,2) -> 16bit WAV"""
+    o = io.BytesIO()
+    with wave.open(o, "wb") as w:
+        w.setnchannels(2); w.setsampwidth(2); w.setframerate(audio.SR)
+        w.writeframes((np.asarray(x) >> 16).astype(np.int16).tobytes())
+    return o.getvalue()
+
+
 class H(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -185,13 +195,16 @@ class H(BaseHTTPRequestHandler):
 
     def send_file(self, path, n, play):
         """긴 WAV도 바로 들을 수 있게 요청한 구간만 보낸다."""
-        size = os.path.getsize(path)
+        with open(path, "rb") as f:
+            self.send_part(f, os.path.getsize(path), n[-3:], n, play)
+
+    def send_part(self, f, size, kind, n, play):
         m = re.fullmatch(r"bytes=(\d+)-(\d*)", self.headers.get("Range") or "")
         a, b = (int(m[1]), min(size - 1, int(m[2] or size - 1))) if m else (0, size - 1)
         if a > b:
             return self.send(b"", code=416, extra=[("Content-Range", f"bytes */{size}")])
         self.send_response(206 if m else 200)
-        self.send_header("Content-Type", {"mp3": "audio/mpeg", "wav": "audio/wav"}.get(n[-3:], "application/octet-stream"))
+        self.send_header("Content-Type", {"mp3": "audio/mpeg", "wav": "audio/wav"}.get(kind, "application/octet-stream"))
         self.send_header("Content-Length", str(b - a + 1))
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("Cache-Control", "no-store")
@@ -199,12 +212,11 @@ class H(BaseHTTPRequestHandler):
             self.send_header("Content-Range", f"bytes {a}-{b}/{size}")
         self.send_header("Content-Disposition", ("inline" if play else "attachment") + "; filename*=UTF-8''" + quote(n))
         self.end_headers()
-        with open(path, "rb") as f:
-            f.seek(a)
-            left = b - a + 1
-            while left > 0 and (x := f.read(min(1 << 20, left))):
-                self.wfile.write(x)
-                left -= len(x)
+        f.seek(a)
+        left = b - a + 1
+        while left > 0 and (x := f.read(min(1 << 20, left))):
+            self.wfile.write(x)
+            left -= len(x)
 
     def handle_one_request(self):
         try:
@@ -230,13 +242,13 @@ class H(BaseHTTPRequestHandler):
                 return self.send(JOB)
             if not P:
                 raise ValueError("프로젝트를 먼저 열어 주세요.")
-            if u.path in ("/clip", "/pause", "/effect", "/sfx", "/song", "/cue"):
+            if u.path in ("/clip", "/pause", "/effect", "/sfx", "/song"):
                 if u.path == "/sfx":                # 넣어 둔 효과음
                     x = audio.open_pcm(P.sfx[int(q["id"])])
                     a, b = 0, min(len(x), 30 * audio.SR)
                 elif u.path != "/clip":
                     x = P.listen_pause(q["key"]) if u.path == "/pause" else P.cut_fx(int(q["id"]), int(q["n"])) if u.path == "/effect" else \
-                        P.listen_song(int(q["id"]), int(q["n"])) if u.path == "/song" else P.listen_cue(int(q["id"]), q.get("part", "a"))
+                        P.listen_song(int(q["id"]), int(q["n"]))
                     x = (x * 2147483000.).astype(np.int32)
                     a, b = 0, len(x)
                 else:
@@ -245,11 +257,16 @@ class H(BaseHTTPRequestHandler):
                         x = x * 10 ** (min(12., float(q["up"])) / 20)
                     x = (np.clip(x, -1, 1).astype(np.float64) * 2147483000).astype(np.int32)
                     a, b = 0, len(x)
-                o = io.BytesIO()
-                with wave.open(o, "wb") as w:
-                    w.setnchannels(2); w.setsampwidth(2); w.setframerate(audio.SR)
-                    w.writeframes((np.asarray(x[a:b]) >> 16).astype(np.int16).tobytes())
-                return self.send(o.getvalue(), "audio/wav")
+                return self.send(wav(x[a:b]), "audio/wav")
+            if u.path == "/tune":                   # 음악이 깔린 구간. 재생바로 건너뛸 수 있게 요청한 부분만 보낸다
+                with TUNING:
+                    if u.query not in TUNES:
+                        x = wav((P.listen_cue(int(q["id"]), q.get("kind") == "mix") * 2147483000.).astype(np.int32))
+                        while len(TUNES) > 3:
+                            TUNES.pop(next(iter(TUNES)))
+                        TUNES[u.query] = x
+                    x = TUNES[u.query]
+                return self.send_part(io.BytesIO(x), len(x), "wav", "음악.wav", True)
             if u.path == "/download":
                 n = q["f"]
                 if not P.result or n not in P.result["files"] + P.result["tracks"]:
