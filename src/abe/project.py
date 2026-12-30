@@ -8,6 +8,12 @@ def base(n):
     return re.sub(r"\(.*?\)|\s", "", n)
 
 
+def said(text, gone):
+    """빠진 말을 그대로 적은 글"""
+    bits = [text[a:b].strip(" “”‘’\"'") for a, b in gone]
+    return "누락된 대사: " + " / ".join(f"“{x}”" for x in bits if x) if any(bits) else ""
+
+
 def actor(name):
     """파일 이름 속 '성우명(성별)'. 예: 작품_민수(남)_01.wav -> 민수(남). 없으면 None"""
     m = re.search(r"([0-9A-Za-z가-힣]+)\s*\(\s*(남자?|여자?|남성|여성)\s*\)", unicodedata.normalize("NFC", name))
@@ -471,6 +477,10 @@ class Project:
                                  "인물 지정이나 화 번호를 확인하세요.")
         breath.settle(self.script, self.files, {fi: r for fi, r in recs.items() if self.files[fi]["spk"]}, self.takes, self.extras, self.first)
         T = {u["id"]: u for u in self.script}
+        for sid, ts in self.takes.items():      # 덜 읽은 문장은 어떤 말이 빠졌는지 찾아 둔다
+            for t in ts if T[sid]["kind"] != "silent" else []:
+                if t["cov"] < .8 or not t.get("guess"):
+                    t["lost"] = check.lost(T[sid]["t"], t["text"], audio.open_pcm(self.files[t["file"]]["pcm"]), t["s"], t["e"], t["cov"])
         items = [((sid, k), T[sid]["t"], t["text"], audio.open_pcm(self.files[t["file"]]["pcm"]), t["s"], t["e"])
                  for sid, ts in self.takes.items() for k, t in enumerate(ts)
                  if T[sid]["kind"] != "title" and t["cov"] >= .7 and not t.get("guess") and match.norm(t["text"])]
@@ -537,6 +547,18 @@ class Project:
             return [ts[c]], "", c
         parts, note = match.choose(ts, ts[0]["n"], self.first)
         return parts, note, ts.index(parts[0]) if len(parts) == 1 else -1
+
+    def lost(self, u):
+        """고른 소리에 빠져 있는 대사 [(시작, 끝)] 글자 위치"""
+        parts, note, c = self.picked(u["id"])
+        if note == "일부 누락":
+            return parts[0].get("lost") or [(0, len(u["t"]))]
+        if note == "이어붙임":
+            gone = parts[0].get("lost", [])
+            for p in parts[1:]:
+                gone = match.both(gone, p.get("lost", []))
+            return [(a, b) for a, b in gone if len(match.norm(u["t"][a:b])) >= 4]
+        return parts[0].get("lost") or [] if c is not None and c >= 0 else []
 
     def clips(self):
         out = {}
@@ -796,15 +818,17 @@ class Project:
             if not ts:
                 add("누락", u, "없음", a=0, b=len(u["t"]), note="“……” 자리의 호흡을 녹음에서 찾지 못했습니다." if u["kind"] == "silent" else "녹음에서 이 문장을 찾지 못했습니다.")
                 continue
-            if note == "일부만 들림":
-                add("누락", u, "일부", b=len(u["t"]), heard=parts[0]["text"], note="문장의 일부만 녹음되어 있습니다.", **{k: parts[0][k] for k in ("file", "s", "e")})
+            gone = self.lost(u)
+            if gone:
+                add("누락", u, "일부", a=gone[0][0], b=gone[0][1], spans=gone, heard=" … ".join(p["text"] for p in parts), note=said(u["t"], gone), **{k: parts[0][k] for k in ("file", "s", "e")})
             if len(ts) > 1:
                 add("중복", u, len(ts), b=len(u["t"]), note=f"같은 문장을 {len(ts)}번 읽었습니다.")
             for m in self.wrong.get((u["id"], c), []) if c is not None and c >= 0 else []:
                 p = parts[0]
-                lost = m["b"] - m["a"] >= 4 and len(match.norm(m["heard"])) <= 1
+                if any(a < max(m["b"], m["a"] + 1) and m["a"] < b for a, b in gone):
+                    continue                    # 이미 누락으로 알린 곳
                 at = rows[u["id"]]["s"] + (rows[u["id"]]["e"] - rows[u["id"]]["s"]) * m["a"] / max(1, len(u["t"])) if u["id"] in rows else after[u["id"]]
-                add("누락" if lost else "오독", u, f"{m['a']}:{m['heard']}", a=m["a"], b=m["b"], heard=m["heard"], t=at,
+                add("오독", u, f"{m['a']}:{m['heard']}", a=m["a"], b=m["b"], heard=m["heard"], t=at,
                     file=p["file"], s=p["s"], e=p["e"])
         for x in self.extras:
             if x["u"] in T and x["like"] is not None and not x["keep"]:
@@ -922,6 +946,7 @@ class Project:
                 o.write(f"{self.name} {self.ep}화 다시 녹음할 곳 {len(redo)}곳\n\n")
                 for i in redo:
                     o.write(f"{int(i['t'] // 60)}분 {int(i['t'] % 60)}초  {i['spk']}  [{i['kind']}]\n  대본: {i['text']}\n"
+                            + (f"  {i['note']}\n" if i["kind"] == "누락" and i["heard"] else "")
                             + (f"  들린 말: {i['heard']}\n" if i["heard"] else "") + "\n")
         if self.table:
             names.append(old[1])
@@ -948,7 +973,7 @@ class Project:
                 label = build.GAPS[p["type"]][1] if p and p["type"] in build.GAPS else (p or {}).get("type") or ""
                 w.writerow([tm(p["s"]) if p else "", tm(p["e"]) if p else "",
                             "" if not p or p["gap"] is None else round(p["gap"], 2), label,
-                            r["spk"], r["t"], r["page"], r["status"], r["sfx"] or ""])
+                            r["spk"], r["t"], r["page"], said(r["t"], r["lost"]) or r["status"], r["sfx"] or ""])
             at = self.spans(rows)
             for c in self.cues if self.music_on else []:
                 if c["on"] and c["pick"] is not None:
@@ -971,7 +996,8 @@ class Project:
                 st = "호흡"
             elif len(ts) > 1 and not st:
                 st = f"중복 {len(ts)}번"
-            out.append(dict(id=u["id"], kind=u["kind"], spk=u["spk"], t=u["t"], page=u["page"], status=st, pick=c,
+            gone = self.lost(u) if ts else []
+            out.append(dict(id=u["id"], kind=u["kind"], spk=u["spk"], t=u["t"], page=u["page"], status=st, pick=c, lost=gone,
                             sfx=self.sfx_names.get(u["id"]), fx=self.fx_row(u["id"]),
                             parts=[dict(file=p["file"], s=p["s"], e=p["e"]) for p in parts],
                             takes=[dict(file=t["file"], s=t["s"], e=t["e"], cov=min(1, t["cov"]), text=t["text"]) for t in ts]))

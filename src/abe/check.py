@@ -2,7 +2,7 @@
 import re
 import numpy as np
 from . import audio
-from .match import _num
+from .match import _num, absent, both, norm
 
 CHO = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ"
 JUNG = "ㅏㅐㅑㅒㅓㅔㅕㅖㅗㅘㅙㅚㅛㅜㅝㅞㅟㅠㅡㅢㅣ"
@@ -101,6 +101,21 @@ def _hear(pcm, s, e, speed):
         st.accept_waveform(audio.ASR_SR, np.r_[pad, y, pad])
         r.decode_stream(st)
     return "".join(st.result.tokens).replace("▁", " ")
+
+
+def lost(text, heard, pcm, s, e, cov):
+    """덜 읽은 문장에서 빠진 말 [(시작, 끝)]. 다시 들어서 한 번이라도 들린 말은 빼고 알려 준다. cov: 대본에서 들린 범위의 비율"""
+    def gaps(h):
+        g = absent(text, h)
+        if cov >= .8:                           # 거의 다 읽은 문장: 그만큼 글자 수도 모자라야 한다. 이름처럼 다르게 들린 것은 빠진 것이 아니다
+            g = [x for x in g if len(norm(text[x[0]:x[1]])) >= 3]
+            short = len(norm(text)) - len(norm(h))
+            g = g if sum(len(norm(text[a:b])) for a, b in g) <= max(short + 2, short / .7) else []
+        return g
+    first = gone = gaps(heard)
+    for v in (1., .92, 1.08) if gone else ():
+        gone = both(gone, gaps(_hear(pcm, s, e, v)))
+    return gone or (first if cov < .7 else [])
 
 
 def _stem(text, i):

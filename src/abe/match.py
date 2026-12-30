@@ -365,4 +365,53 @@ def choose(ts, n, first):
                 f = (p["stop"] - p["p0"]) / (p["p1"] - p["p0"] + 1)
                 p["e"], p["tight_e"] = p["s"] + (p["e"] - p["s"]) * f, True
         return parts, "이어붙임"
-    return [single], "일부만 들림" if single["cov"] < .7 else ""
+    return [single], "일부 누락" if single["cov"] < .7 else ""
+
+
+def absent(text, heard):
+    """대본 문장에서 말하지 않은 어절들. returns [(시작, 끝)] 글자 위치. 다르게 들렸을 뿐인 어절은 넣지 않는다."""
+    words = [(m.start(), m.end(), norm(m[0])) for m in re.finditer(r"\S+", text)]
+    own = [k for k, w in enumerate(words) for _ in w[2]]
+    A, B = jamo("".join(w[2] for w in words)), jamo(norm(heard))
+    n, m = len(A), len(B)
+    if not n:
+        return []
+    # 들린 말은 대본에서 이어진 덩어리이므로, 건너뛰기를 새로 시작할 때마다 값을 물린다. 상태 0=맞춤, 1=대본 건너뜀, 2=들린 말 건너뜀
+    D = np.full((n + 1, m + 1, 3), -1e9)
+    D[0, 0, 0] = 0
+    D[1:, 0, 1], D[0, 1:, 2] = 0, -.4 * np.arange(1, m + 1)
+    S = np.array([((B == a) * W).sum(1) * 2 - 1 for a in A]).reshape(n, m)
+    for i in range(1, n + 1):
+        for j in range(1, m + 1):
+            D[i, j, 0] = D[i - 1, j - 1].max() + S[i - 1, j - 1]
+            D[i, j, 1] = max(D[i - 1, j, 1], max(D[i - 1, j, 0], D[i - 1, j, 2]) - (.8 if j < m else 0)) - (.02 if j < m else 0)
+            D[i, j, 2] = max(D[i, j - 1, 2], max(D[i, j - 1, 0], D[i, j - 1, 1])) - .4
+    said, i, j, st = [0] * len(words), n, m, int(D[n, m].argmax())
+    while i and j:
+        if st == 0:
+            said[own[i - 1]] += S[i - 1, j - 1] >= 0
+            i, j = i - 1, j - 1
+            st = int(D[i, j].argmax())
+        elif st == 1:
+            g = .8 if j < m else 0
+            i -= 1
+            st = int((D[i, j] - [g, 0, g]).argmax())
+        else:
+            j -= 1
+            st = int(D[i, j].argmax())
+    out, on = [], False
+    for (s, e, w), k in zip(words, said):
+        if w and k < len(w) / 2:
+            if on:
+                out[-1][1] = e
+            else:
+                out.append([s, e])
+            on = True
+        elif w:
+            on = False
+    return [tuple(x) for x in out]
+
+
+def both(X, Y):
+    """두 목록에 다 들어 있는 자리"""
+    return [(max(a, c), min(b, d)) for a, b in X for c, d in Y if max(a, c) < min(b, d)]

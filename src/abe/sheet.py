@@ -32,8 +32,11 @@ def write(path, title, issues):
         box = lambda s, x, y, w, h: s.drawWithRect_options_(NSMakeRect(x, y, w, h), opt)
 
         def cells(n, i):
-            a, b, bg = i["a"], i["b"], color(i["kind"])
-            body = [(i["text"][:a], 9.5, False, ink, None), (i["text"][a:b], 9.5, True, ink, bg), (i["text"][b:], 9.5, False, ink, None)]
+            bg, body, at = color(i["kind"]), [], 0
+            for a, b in i.get("spans") or [(i["a"], i["b"])]:
+                body += [(i["text"][at:a], 9.5, False, ink, None), (i["text"][a:b], 9.5, True, ink, bg)]
+                at = b
+            body.append((i["text"][at:], 9.5, False, ink, None))
             more = " ".join(x for x in (i["note"], f"들린 말: “{i['heard']}”" if i["heard"] else "") if x)
             if more:
                 body.append(("\n" + more, 8.5, False, gray, None))
