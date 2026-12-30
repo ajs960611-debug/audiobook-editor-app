@@ -140,6 +140,19 @@ def edit_book(d):
         os.rename(os.path.join(BOOKS, d["remove"]), os.path.join(bin_, d["remove"]))
 
 
+def volume(v=None):
+    """듣기 소리 크기 0~100. 결과 파일에는 영향이 없다."""
+    f = os.path.join(DATA, "음량")
+    if v is not None:
+        with open(f, "w") as o:
+            o.write(str(max(0, min(100, int(v)))))
+    try:
+        with open(f) as o:
+            return max(0, min(100, int(o.read())))
+    except (OSError, ValueError):
+        return 100
+
+
 def state():
     if not P:
         return dict(project=None, ver=os.environ.get("ABE_BUILD", ""), projects=books(), job=JOB)
@@ -236,6 +249,8 @@ class H(BaseHTTPRequestHandler):
             if u.path == "/":
                 with open(os.path.join(HOME, "abe", "ui.html"), "rb") as f:
                     return self.send(f.read(), "text/html; charset=utf-8")
+            if u.path == "/volume":
+                return self.send(dict(v=volume()))
             if u.path == "/state":
                 return self.send(state())
             if u.path == "/job":
@@ -318,6 +333,8 @@ class H(BaseHTTPRequestHandler):
                     path = None
                 return self.send(state())
             d = json.loads(self.rfile.read(n) or b"{}")
+            if u.path == "/volume":             # 만드는 중에도 바꿀 수 있다
+                return self.send(dict(v=volume(d["v"])))
             if u.path == "/folder":             # 폴더 고르는 창. 고르는 동안 다른 요청을 막지 않는다
                 return self.send(dict(path=ask_folder("음악이" if d.get("music") else "효과음이")))
             with LOCK:

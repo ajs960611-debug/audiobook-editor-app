@@ -326,9 +326,10 @@ def _boundaries(items, runs):
     was = [(i["s"], i["e"]) for i in items]
     if runs:
         a = [r for r in runs if r[1] > items[0]["s"]]
-        items[0]["s"] = min(items[0]["s"], a[0][0]) if a and a[0][0] > items[0]["s"] - .6 else items[0]["s"]
+        # 작은 웃음처럼 글자로 안 들린 소리로 시작하기도 한다. 이어진 소리의 한가운데서 자르면 뚝 끊겨 들린다
+        items[0]["s"] = min(items[0]["s"], a[0][0]) if a and a[0][0] > items[0]["s"] - 2.5 else items[0]["s"]
         z = [r for r in runs if r[0] < items[-1]["e"]]
-        items[-1]["e"] = z[-1][1] if z and z[-1][1] < items[-1]["e"] + 1. else items[-1]["e"]
+        items[-1]["e"] = z[-1][1] if z and z[-1][1] < items[-1]["e"] + 2.5 else items[-1]["e"]
     gaps = [(runs[k][1], runs[k + 1][0]) for k in range(len(runs) - 1) if runs[k + 1][0] - runs[k][1] >= .12]
     K, N = len(gaps), len(items) - 1
     G = np.array(gaps).reshape(-1, 2)

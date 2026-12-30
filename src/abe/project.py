@@ -488,6 +488,9 @@ class Project:
             for t in ts if T[sid]["kind"] != "silent" else []:
                 if t["cov"] < .8 or not t.get("guess"):
                     t["lost"] = check.lost(T[sid]["t"], t["text"], audio.open_pcm(self.files[t["file"]]["pcm"]), t["s"], t["e"], t["cov"])
+                    first = min((w["s"] for w in recs[t["file"]]["words"] if w["e"] > t["s"] and w["s"] < t["e"] and match.norm(w["w"])), default=t["s"])
+                    if first - t["s"] >= .4 and stray.top(P[t["file"]], t["s"], first - .25) > P[t["file"]]["th"] + 15:     # 첫 글자 앞에 또렷한 소리가 있으면 웃음은 읽은 것이다
+                        t["lost"] = [x for x in t["lost"] if x[0] or not check.LAUGH.match(re.sub(r"[“”‘’\"'\[\]]", "", T[sid]["t"][x[0]:x[1]]))]
         items = [((sid, k), T[sid]["t"], t["text"], audio.open_pcm(self.files[t["file"]]["pcm"]), t["s"], t["e"])
                  for sid, ts in self.takes.items() for k, t in enumerate(ts)
                  if T[sid]["kind"] != "title" and t["cov"] >= .7 and not t.get("guess") and match.norm(t["text"])]
@@ -580,8 +583,11 @@ class Project:
             if not self.keep.get(x["id"]) or x["u"] not in out:
                 continue
             c, piece = out[x["u"]], dict(file=x["file"], s=x["s"], e=x["e"])
+            near = next((q for q in c[1:] if q["file"] == x["file"] and joined(x["file"], x["e"], q["s"])), None)
             if x["side"] == "before":
-                if c[0]["file"] == x["file"] and joined(x["file"], x["e"], c[0]["s"]):
+                if near:                        # 여러 조각을 이은 문장의 가운데 조각에 붙은 소리
+                    near["s"], near["tight_s"] = x["s"], False
+                elif c[0]["file"] == x["file"] and joined(x["file"], x["e"], c[0]["s"]):
                     c[0]["s"], c[0]["tight_s"] = x["s"], False      # 원래 이어진 소리 그대로
                 else:
                     c.insert(0, piece)
