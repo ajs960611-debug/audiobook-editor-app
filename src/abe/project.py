@@ -479,8 +479,10 @@ class Project:
                                  "인물 지정이나 화 번호를 확인하세요.")
         breath.settle(self.script, self.files, {fi: r for fi, r in recs.items() if self.files[fi]["spk"]}, self.takes, self.extras, self.first)
         progress(.955, "대본에 없는 소리를 다시 듣는 중")
-        P = [dict(spk=f["spk"], pcm=audio.open_pcm(f["pcm"]), env=f["env"], th=recs.get(i, {}).get("th", 0)) for i, f in enumerate(self.files)]
-        stray.sort(self.script, P, self.takes, self.extras, SC.NARR, lambda f, s, e, v: check._hear(P[f]["pcm"], s, e, v))
+        P = [dict(spk=f["spk"], pcm=audio.open_pcm(f["pcm"]), env=f["env"], th=recs.get(i, {}).get("th", 0), runs=recs.get(i, {}).get("runs", [])) for i, f in enumerate(self.files)]
+        hear = lambda f, s, e, v: check._hear(P[f]["pcm"], s, e, v)
+        stray.found(self.script, P, self.takes, self.extras, hear)
+        stray.sort(self.script, P, self.takes, self.extras, SC.NARR, hear)
         T = {u["id"]: u for u in self.script}
         for sid, ts in self.takes.items():      # 덜 읽은 문장은 어떤 말이 빠졌는지 찾아 둔다
             for t in ts if T[sid]["kind"] != "silent" else []:

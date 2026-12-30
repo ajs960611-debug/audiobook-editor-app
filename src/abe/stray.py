@@ -21,6 +21,11 @@ def meaning(text):
     return next((w for p, w in SAYS if p.search(t)), "") if t else ""
 
 
+def top(f, s, e):
+    """그 소리의 가장 큰 크기(dB)"""
+    return float(max(f["env"][int(s * FR):int(e * FR) + 1], default=-99.))
+
+
 def voiced(pcm, s, e):
     """목소리로 낸 소리의 비율 0~1. 숨소리는 인식기가 '예'처럼 엉뚱하게 적기도 해서 가려야 한다."""
     y = np.asarray(pcm[int(s * SR):int(e * SR)], np.float32).mean(1)[::4] / 2147483648
@@ -31,9 +36,51 @@ def voiced(pcm, s, e):
         if p > 1e-9:
             c = np.fft.irfft(np.abs(np.fft.rfft(w, 4096)) ** 2)[:n]
             r.append((10 * np.log10(p), float(c[sr // 400:sr // 70].max() / c[0])))
-    top = max((a for a, _ in r), default=0)
-    r = [b for a, b in r if a > top - 20]
+    peak = max((a for a, _ in r), default=0)
+    r = [b for a, b in r if a > peak - 20]
     return float(np.mean(np.array(r) > .6)) if r else 0.
+
+
+def found(script, files, takes, extras, hear):
+    """어느 녹음에서도 못 찾은 대사를, 그 성우의 녹음에서 앞뒤 대사 사이에 남은 소리와 짝짓는다.
+    감탄사나 숨을 섞은 짧은 대사는 글자로 거의 안 들려서 '대본에 없는 소리'로 남곤 한다. extras에서 쓴 것은 뺀다."""
+    at = {u["id"]: k for k, u in enumerate(script)}
+    for u in script:
+        want = norm(u["t"])
+        if takes.get(u["id"]) or u["kind"] not in ("narr", "dlg") or not want:
+            continue
+        best = None
+        for fi, f in enumerate(files):
+            if u["spk"] not in f["spk"]:
+                continue
+            lines = [(at[i], t["s"], t["e"]) for i, ts in takes.items() for t in ts if t["file"] == fi]
+            lo = max((x for x in lines if x[0] < at[u["id"]]), default=(0, 0., 0.))[2]
+            hi = min((x for x in lines if x[0] > at[u["id"]]), default=(0, 1e9, 0.))[1]
+            for x in extras:
+                if x["file"] != fi or x["s"] < lo - .1 or x["e"] > hi + .1:
+                    continue
+                bits = []                       # 딸려 들어온 잡음은 떼고 크게 난 소리만
+                for a, b in f["runs"]:
+                    a, b = max(a, x["s"]), min(b, x["e"])
+                    if b - a > .05 and max(f["env"][int(a * FR):int(b * FR) + 1], default=-99.) >= f["th"] + 6:
+                        if bits and a - bits[-1][1] < 1.2:
+                            bits[-1][1] = b
+                        else:
+                            bits.append([a, b])
+                for s, e in bits:
+                    said = [norm(hear(fi, s, e, v)) for v in (1., .92, 1.08)]
+                    like = max(sim(want, h) if h else 0. for h in said)
+                    part = sorted(sim(h, want) if h else 0. for h in said)[1]
+                    fits = .1 * len(want) <= e - s <= .45 * len(want) + 1. + .8 * u["t"].count("……")
+                    talk = sum(bool(meaning(h)) for h in said) >= 2
+                    if like >= .55 or (part >= .7 and fits and len(want) <= 10 and not talk):
+                        best = max(best or (0,), (like + part, fi, s, e, x["id"], said[0]))
+        if best:
+            _, fi, s, e, k, text = best
+            takes[u["id"]] = [dict(s=s, e=e, p0=0, p1=len(want) - 1, cov=1., score=.5, text=text, guess=True, tight_s=False, tight_e=False, file=fi, n=len(want))]
+            extras[:] = [x for x in extras if x["id"] != k]
+    for k, x in enumerate(extras):
+        x["id"] = k
 
 
 def sort(script, files, takes, extras, narr, hear):
@@ -81,14 +128,14 @@ def sort(script, files, takes, extras, narr, hear):
                 x["text"] = next(h.strip() for h in said[1:] + said[:1] if meaning(h) == mean)      # 앞 문장의 말끝이 섞이지 않게 이 소리만 들은 글로
                 x.update(kind=TALK, keep=False, why=f"{mean}로 보여 뺐습니다.{again}")
             elif len(t) >= 4:
-                like = max((sim(t, norm(script[k]["t"])) for l in (p, q) if l for k in range(max(0, at[l[2]] - 1), min(len(script), at[l[2]] + 2)) if norm(script[k]["t"])), default=0)
+                like, same = max(((sim(t, norm(script[k]["t"])), script[k]["id"]) for l in (p, q) if l for k in range(max(0, at[l[2]] - 1), min(len(script), at[l[2]] + 2)) if norm(script[k]["t"]) and takes.get(script[k]["id"])), default=(0, None))
                 if like >= .55:
-                    x.update(kind="중복(말하다 다시 시작)", like=x["u"], keep=False)
+                    x.update(kind="중복(말하다 다시 시작)", like=same, keep=False)
                 elif near >= 1.:
                     x.update(kind=TALK, keep=False, why="대본에 없는 말이고 대사와도 떨어져 있어, 엔지니어와 주고받은 말로 보고 뺐습니다. 무슨 뜻인지는 확실하지 않습니다." + again)
                 else:
                     x.update(kind=ADDED, keep=True, why="대본에 없지만 대사에 바로 붙어 있어 연기로 보고 넣었습니다.")
-            elif narr in f["spk"] and not t:
+            elif narr in f["spk"] and not t and (script[at[x["u"]]]["spk"] == narr or near >= NEAR or top(f, s, e) < top(f, *(q if side == "before" else p)[:2]) - 15):
                 x.update(kind=LEFT, keep=False, why="글자로 들리지 않는 소리라 뺐습니다. 나레이션의 숨이나 잡음일 수 있습니다.")
             elif near < NEAR:
                 x.update(kind=PLAY, keep=True, why="")

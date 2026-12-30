@@ -3,7 +3,7 @@
 import bisect
 import numpy as np
 from .audio import FR
-from .match import norm, choose
+from .match import PACE, norm, choose
 from .stray import meaning
 
 SHORT = 10                                      # 이보다 긴 대사는 글자로 찾은 것만 믿는다
@@ -136,6 +136,8 @@ def settle(script, files, recs, takes, extras, first=False):
                     continue
                 rs = [r for r in recs[f]["runs"] if r[1] > s and r[0] < e]
                 s, e = (max(s, rs[0][0]), min(e, rs[-1][1])) if rs else (s, e)
+                if e - s < PACE * n[u["id"]]:   # 그 글자 수를 말하기에는 너무 짧다. 빠진 대사로 알리는 편이 낫다
+                    continue
             new[u["id"]] = dict(s=s, e=e, p0=0, p1=max(0, n[u["id"]] - 1), cov=1., score=.5, guess=True, file=f, n=max(1, n[u["id"]]),
                                 tight_s=False, tight_e=g[-1][3], text="".join(w["w"] for w in recs[f]["words"] if w["s"] < e and w["e"] > s).strip())
     hit = lambda a, b: a["file"] == b["file"] and a["s"] < b["e"] and b["s"] < a["e"]

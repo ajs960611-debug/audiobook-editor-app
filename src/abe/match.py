@@ -3,6 +3,7 @@ import re
 import numpy as np
 
 DIG = "영일이삼사오육칠팔구"
+PACE = .09                                      # 아무리 빨리 말해도 한 글자에 이만큼(초)은 걸린다
 
 
 def _num(m):
@@ -311,7 +312,7 @@ def _place_sounds(items, units):
         lo = next((i["u"] for i in reversed(items[:k]) if i["u"] is not None), -1)      # 사이에 다른 소리가 끼어 있어도 앞뒤 대사 사이에서만 찾는다
         hi = next((i["u"] for i in items[k + 1:] if i["u"] is not None), len(units))
         miss = [u for u in range(lo + 1, hi) if u not in have and units[u]["n"]]
-        if miss and units[miss[0]]["kind"] != "title" and units[miss[0]]["n"] <= (10 if it.get("sound") else 5) and it["e"] - it["s"] < 1.2 + .4 * units[miss[0]]["n"]:
+        if miss and units[miss[0]]["kind"] != "title" and units[miss[0]]["n"] <= (10 if it.get("sound") else 5) and PACE * units[miss[0]]["n"] <= it["e"] - it["s"] < 1.2 + .4 * units[miss[0]]["n"]:      # 그 글자 수를 말할 만한 길이일 때만
             u = miss[0]
             it.update(u=u, p0=0, p1=units[u]["n"] - 1, score=.5, guess=True)
             have.add(u)

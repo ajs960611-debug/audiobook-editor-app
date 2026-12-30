@@ -118,6 +118,36 @@ def lost(text, heard, pcm, s, e, cov):
     return gone or (first if cov < .7 else [])
 
 
+DENY = set("못안않불비무미")              # 한 글자로 뜻이 뒤집히는 말
+
+
+def _word(t, i):
+    """i번째 글자가 든 이어진 한글의 길이"""
+    return len(re.search(r"[가-힣]*$", t[:i])[0]) + len(re.match(r"[가-힣]*", t[i:])[0])
+
+
+def slight(t, heard, d):
+    """한 글자만 비슷한 소리로 바뀌었거나, 긴 낱말에서 한 글자가 빠지거나 겹쳐 들린 것인지.
+    성우의 발음이나 억양, 받침에 따라 이만큼은 다르게 들린다."""
+    A, B = [[(i, c) for i, c in enumerate(x[a:b], a) if "가" <= c <= "힣"] for x, a, b in ((t, d[0], d[1]), (heard, d[2], d[3]))]
+    if B and B[0][0] and d[0] and B[0][1] == t[d[0] - 1] and not (A and A[0][1] == B[0][1]):       # 받침이 넘어가며 앞 글자까지 물린 것
+        B = B[1:]
+    while A and B and A[0][1] == B[0][1]:
+        A, B = A[1:], B[1:]
+    while A and B and A[-1][1] == B[-1][1]:
+        A, B = A[:-1], B[:-1]
+    if len(A) > 1 or len(B) > 1 or DENY & {c for _, c in A + B}:
+        return False
+    if not A or not B:
+        return all(_word(x, k[0][0]) >= 3 for x, k in ((t, A), (heard, B)) if k)
+    n = _word(t, A[0][0])
+    if n < 2:                                   # 한 글자짜리 낱말이 통째로 바뀌었으면 다른 말이다
+        return False
+    x, y = [(LAX.get(CHO[q // 588], CHO[q // 588]).replace("ㅎ", "ㅇ"), VOW.get(JUNG[q % 588 // 28], JUNG[q % 588 // 28]), END.get(JONG[q % 28], JONG[q % 28]))
+            for q in (ord(k[0][1]) - 0xAC00 for k in (A, B))]
+    return sum(_cost(p, q) < 1 for p, q in zip(x, y)) >= (2 if n == 2 else 1)      # 첫소리, 가운뎃소리, 받침 가운데 닮은 수
+
+
 def _stem(text, i):
     """i번째 글자가 든 어절의 앞 두 글자와 그 자리"""
     a = max(text.rfind(c, 0, i + 1) for c in " “‘\"'(-…") + 1
@@ -153,10 +183,13 @@ def misread(items, names, progress=lambda f: None):
     todo = [x for x in todo if x[7]]
     for k, (key, text, t, heard, pcm, s, e, ds) in enumerate(todo):
         progress(k / len(todo))
-        more = [diff(t, plain(_hear(pcm, s, e, v))) for v in (.92, 1.08)]
+        said = [plain(_hear(pcm, s, e, v)) for v in (.92, 1.08)]
+        more = [diff(t, h) for h in said]
         for d in ds:
             same = [next((q for q in m if q[0] <= d[1] and q[1] >= d[0]), None) for m in more]
             if not all(same) or min([d[4]] + [q[4] for q in same]) < LEAST:
+                continue
+            if sum(slight(t, h, q) for h, q in zip([heard] + said, [d] + same)) >= 2:
                 continue
             a, b = d[0], d[1]
             if t != text:                       # 숫자나 한자를 뺀 글에서 찾은 자리를 원래 글로 옮긴다
