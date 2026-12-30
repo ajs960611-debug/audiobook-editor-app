@@ -57,14 +57,14 @@ def _join(y, i, j, fade):
     return np.concatenate([y[:i - h], y[i - h:i + h] * r + y[j - h:j + h] * r[::-1], y[j + h:]])
 
 
-def _cut(x, env, s, e, tight_s, tight_e, cuts=(), fade=.05, dry=False, tail=.12, out=.1, room=1e9):
+def _cut(x, env, s, e, tight_s, tight_e, cuts=(), fade=.05, dry=False, tail=.12, out=.1, room=1e9, lead=0.):
     """앞뒤 여유(숨/잔향)를 조금 남겨 자르고 페이드. out: 끝에서 서서히 줄이는 시간(초). 말이 아니라 말이 끝난 뒤의 여운에 건다.
-    room: 말끝에서 다음 소리까지의 시간. returns 소리, 앞여유 샘플, 뒤여유 샘플"""
+    room: 말끝에서 다음 소리까지의 시간, lead: 말 앞에 남길 숨의 길이. returns 소리, 앞여유 샘플, 뒤여유 샘플"""
     def quiet(t):                               # 이어 말한 곳은 근처에서 가장 조용한 지점
         a, b = max(0, int((t - .12) * FR)), min(len(env), int((t + .12) * FR))
         return (a + int(np.argmin(env[a:b]))) / FR if b > a else t
     s, e = quiet(s) if tight_s else s, quiet(e) if tight_e else e
-    ps, pe = (0 if tight_s else .04), (0 if tight_e else max(tail, min(out + .02, room)))
+    ps, pe = (0 if tight_s else .04 + lead), (0 if tight_e else max(tail, min(out + .02, room)))
     i0, i1 = max(0, int((s - ps) * SR)), min(len(x), int((e + pe) * SR))
     if dry:                                     # 길이만 필요할 때
         y = range(i1 - i0 - sum(int(b * SR) - int(a * SR) for a, b in cuts))
@@ -180,14 +180,14 @@ def render(script, clips, gaps, sfx, get_audio, fade=.05, dry=False, body={}, ou
         s0 = t
         for k, c in enumerate(clips[u["id"]]):
             x, env = get_audio(c["file"])
-            y, a, b = _cut(x, env, c["s"], c["e"], c.get("tight_s"), c.get("tight_e"), c.get("cuts", ()), fade, dry, c.get("tail", .12), out, c.get("room", 1e9))
+            y, a, b = _cut(x, env, c["s"], c["e"], c.get("tight_s"), c.get("tight_e"), c.get("cuts", ()), fade, dry, c.get("tail", .12), out, c.get("room", 1e9), c.get("lead", 0.))
             if c.get("up") and not dry:         # 작은 소리만 조금 올린다
                 y *= 10 ** (c["up"] / 20)
             if k:
                 t += int(.18 * SR)              # 이어붙인 자리
             place.append((t - a, y, u["spk"]))
             t += len(y) - a - b
-            rest = min(b, int(c.get("tail", .12) * SR))      # 페이드를 길게 해도 다음 말까지의 간격은 그대로
+            rest = min(b, int(min(.25, c.get("tail", .12)) * SR))    # 페이드를 길게 해도 다음 말까지의 간격은 그대로. 방 안의 잔잔한 소음까지 여운으로 세지 않는다
         rows.append(dict(id=u["id"], s=s0 / SR, e=t / SR, gap=gap, type=kind))
         prev, between = u, []
     last = [m for m in between if m["kind"] == "sfx"] if prev is not None else []

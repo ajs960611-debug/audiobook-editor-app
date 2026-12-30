@@ -573,6 +573,7 @@ class Project:
             parts, _, _ = self.picked(u["id"])
             if parts:
                 out[u["id"]] = [dict(p) for p in parts]
+        was = {(c["file"], c["e"]) for cs in out.values() for c in cs}
         block = [(x["file"], x["s"], x["e"]) for x in self.extras if not self.keep.get(x["id"])] \
             + [(t["file"], t["s"], t["e"]) for ts in self.takes.values() for t in ts]
 
@@ -595,6 +596,10 @@ class Project:
                 c[-1]["e"], c[-1]["tight_e"] = x["e"], False
             else:
                 c.append(piece)
+        kind = {u["id"]: u["kind"] for u in self.script}
+        for sid, cs in out.items():             # 간격은 실제 말소리에서 잰다. 앞뒤에 떨어진 작은 잡음까지 대사로 세면 그만큼 벌어진다
+            for c in cs if kind[sid] != "silent" else []:
+                self.trim(c, was)
         for cs in out.values():                 # 작아지며 끝나는 말과 숨이 잘리지 않게
             for c in cs:
                 rec = self.recs.get(c["file"])
@@ -602,6 +607,41 @@ class Project:
                     stop = min((r[0] for r in rec["runs"] if r[0] > c["e"] + .01), default=1e9) - .04
                     c["tail"], c["room"] = build.fade_end(self.files[c["file"]]["env"], rec["th"], c["e"], stop), max(0., stop - c["e"])
         return out
+
+    def trim(self, c, was):
+        """조각의 앞뒤에서 말소리와 떨어진 아주 작은 소리를 뺀다. 말 바로 앞의 숨은 남기되 간격 안에서 들리게 한다(lead).
+        뒤에 일부러 붙인 소리(was에 없는 끝)와 두 글자 넘게 들린 곳은 건드리지 않는다."""
+        rec = self.recs.get(c["file"])
+        if not rec:
+            return
+        env = self.files[c["file"]]["env"]
+        rs = [(max(a, c["s"]), min(b, c["e"])) for a, b in rec["runs"] if min(b, c["e"]) - max(a, c["s"]) > .02]
+        lv = [float(env[int(a * audio.FR):int(b * audio.FR) + 1].max()) for a, b in rs]
+        said = lambda r: len(match.norm("".join(w["w"] for w in rec["words"] if r[0] - .05 <= (w["s"] + w["e"]) / 2 <= r[1] + .05))) >= 2
+        whole = lambda a, b: len(match.norm("".join(w["w"] for w in rec["words"] if a <= w["s"] and w["e"] <= b))) >= 2      # 말에 걸친 글자는 시각이 밀린 것이다
+        faint = [v < max(lv) - 25 and (v < rec["th"] + 8 or not said(r)) for v, r in zip(lv, rs)]      # 잡음도 가끔 글자로 적힌다
+        if all(faint):
+            return
+        i, j = faint.index(False), len(faint) - 1 - faint[::-1].index(False)
+        if not c.get("tight_s"):
+            s, k = rs[i][0], int(rs[i][0] * audio.FR)       # 첫 소리가 숨으로 시작해 말로 이어지면, 말만큼 커지는 곳이 시작이다
+            on = (k + int(np.argmax(env[k:int(rs[i][1] * audio.FR) + 1] > max(lv) - 25))) / audio.FR
+            if on - s > .35 and not whole(s - .05, on):
+                s = on - .06
+            a = rs[i][0]
+            for r, v in zip(rs[:i][::-1], lv[:i][::-1]):
+                if v < rec["th"] + 6 or a - r[1] > .3:
+                    break
+                a = r[0]
+            if i or s > rs[i][0]:
+                c["s"], c["lead"] = s, min(.45, s - a)
+        if j < len(rs) - 1 and (c["file"], c["e"]) in was and not c.get("tight_e"):
+            c["e"] = rs[j][1]
+        if not c.get("tight_e") and abs(c["e"] - rs[j][1]) < .02:      # 말이 끝나고 길게 새는 숨은 여운으로 들려준다
+            a, b = int(rs[j][0] * audio.FR), int(rs[j][1] * audio.FR) + 1
+            off = (a + int(np.flatnonzero(env[a:b] > max(lv) - 25)[-1]) + 1) / audio.FR
+            if c["e"] - off > .35 and not whole(off, c["e"] + .05):
+                c["e"] = off + .06
 
     def listen_clip(self, file, s, e):
         """녹음의 한 부분. 최종 오디오처럼 여운까지 남기고 서서히 줄여서 들려준다."""
