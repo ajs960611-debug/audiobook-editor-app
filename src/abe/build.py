@@ -57,23 +57,24 @@ def _join(y, i, j, fade):
     return np.concatenate([y[:i - h], y[i - h:i + h] * r + y[j - h:j + h] * r[::-1], y[j + h:]])
 
 
-def _cut(x, env, s, e, tight_s, tight_e, cuts=(), fade=.05, dry=False, tail=.12):
-    """앞뒤 여유(숨/잔향)를 조금 남겨 자르고 페이드. returns 소리, 앞여유 샘플, 뒤여유 샘플"""
+def _cut(x, env, s, e, tight_s, tight_e, cuts=(), fade=.05, dry=False, tail=.12, out=.1, room=1e9):
+    """앞뒤 여유(숨/잔향)를 조금 남겨 자르고 페이드. out: 끝에서 서서히 줄이는 시간(초). 말이 아니라 말이 끝난 뒤의 여운에 건다.
+    room: 말끝에서 다음 소리까지의 시간. returns 소리, 앞여유 샘플, 뒤여유 샘플"""
     def quiet(t):                               # 이어 말한 곳은 근처에서 가장 조용한 지점
         a, b = max(0, int((t - .12) * FR)), min(len(env), int((t + .12) * FR))
         return (a + int(np.argmin(env[a:b]))) / FR if b > a else t
     s, e = quiet(s) if tight_s else s, quiet(e) if tight_e else e
-    ps, pe = (0 if tight_s else .04), (0 if tight_e else tail)
+    ps, pe = (0 if tight_s else .04), (0 if tight_e else max(tail, min(out + .02, room)))
     i0, i1 = max(0, int((s - ps) * SR)), min(len(x), int((e + pe) * SR))
     if dry:                                     # 길이만 필요할 때
         y = range(i1 - i0 - sum(int(b * SR) - int(a * SR) for a, b in cuts))
         return y, int(s * SR) - i0, i1 - int(e * SR)
     y = np.asarray(x[i0:i1], np.float32) / 2147483648
-    fi, fo = min(len(y), int((.005 if tight_s else .03) * SR)), min(len(y), int((.008 if tight_e else .1) * SR))
+    fi, fo = min(len(y), int((.005 if tight_s else .03) * SR)), min(len(y), int(max(.008, min(out, .03 if tight_e else pe)) * SR))      # 이어 말한 곳은 말이 깎이지 않게 짧게만
     if fi:
         y[:fi] *= np.linspace(0, 1, fi, dtype=np.float32)[:, None]
     if fo:
-        y[-fo:] *= np.linspace(1, 0, fo, dtype=np.float32)[:, None]
+        y[-fo:] *= (.5 + .5 * np.cos(np.linspace(0, np.pi, fo, dtype=np.float32)))[:, None]     # 시작과 끝이 모두 부드러운 곡선
     for a, b in sorted(cuts, reverse=True):     # 문장 안의 긴 쉼. 페이드를 꺼도 '틱' 소리는 나지 않게 2ms는 겹친다
         y = _join(y, int(a * SR) - i0, int(b * SR) - i0, fade or .002)
     return y, int(s * SR) - i0, i1 - int(e * SR)
@@ -137,7 +138,7 @@ def tone(marks, n, hz=1000., level=.1):
     return out
 
 
-def render(script, clips, gaps, sfx, get_audio, fade=.05, dry=False, body={}):
+def render(script, clips, gaps, sfx, get_audio, fade=.05, dry=False, body={}, out=.1):
     """
     clips: {문장id: [dict(file,s,e,tight_s,tight_e,cuts)]}, sfx: {문장id: 파일}, body: {문장id: 잔향을 뺀 길이 초}
     returns 배치된 소리 [(시작 샘플, 소리, 화자)], 전체 샘플 수, 줄별 배치표, 효과음 자리 [dict(id,kind,s,e)]
@@ -179,14 +180,14 @@ def render(script, clips, gaps, sfx, get_audio, fade=.05, dry=False, body={}):
         s0 = t
         for k, c in enumerate(clips[u["id"]]):
             x, env = get_audio(c["file"])
-            y, a, b = _cut(x, env, c["s"], c["e"], c.get("tight_s"), c.get("tight_e"), c.get("cuts", ()), fade, dry, c.get("tail", .12))
+            y, a, b = _cut(x, env, c["s"], c["e"], c.get("tight_s"), c.get("tight_e"), c.get("cuts", ()), fade, dry, c.get("tail", .12), out, c.get("room", 1e9))
             if c.get("up") and not dry:         # 작은 소리만 조금 올린다
                 y *= 10 ** (c["up"] / 20)
             if k:
                 t += int(.18 * SR)              # 이어붙인 자리
             place.append((t - a, y, u["spk"]))
             t += len(y) - a - b
-            rest = b
+            rest = min(b, int(c.get("tail", .12) * SR))      # 페이드를 길게 해도 다음 말까지의 간격은 그대로
         rows.append(dict(id=u["id"], s=s0 / SR, e=t / SR, gap=gap, type=kind))
         prev, between = u, []
     last = [m for m in between if m["kind"] == "sfx"] if prev is not None else []

@@ -45,6 +45,7 @@ class Project:
         self.prefs = os.path.join(work, "설정.json")
         self.diary_file = os.path.join(work, "음악기록.json")   # 곡마다 어떤 분위기로 몇 화에 썼는지 (이 컴퓨터에만 둔다)
         self.table = self.review = True         # 편집표와 검수표를 뽑을지
+        self.out_fade = .1                      # 대사 끝을 서서히 줄이는 시간(초)
         self.lift = 3.                          # 작은 문장을 많아야 몇 dB까지 올릴지. 0이면 그대로
         self.music_on, self.music_mix, self.music_under, self.music_folders = True, True, 21., []   # 음악 넣기, 마스터에도 섞기, 말소리보다 얼마나 작게
         self.music_fade = False                 # 음악 끝을 서서히 줄일지. 끄면 직접 페이더로 줄일 수 있게 같은 크기로 끝난다
@@ -55,6 +56,7 @@ class Project:
                 self.narr_mono, self.cast_mono = d.get("narr_mono", True) is True, d.get("cast_mono", True) is True
                 self.fx_on, self.folders = d.get("fx_on", True) is True, [str(p) for p in d.get("folders", [])]
                 self.table, self.review = d.get("table", True) is True, d.get("review", True) is True
+                self.out_fade = min(1., max(0., float(d.get("out_fade", .1))))
                 self.lift, self.music_under = float(d.get("lift", 3)), float(d.get("music_under", 21))
                 self.music_on, self.music_mix = d.get("music_on", True) is True, d.get("music_mix", True) is True
                 self.music_fade = d.get("music_fade", False) is True
@@ -400,7 +402,7 @@ class Project:
     def save_prefs(self):                       # 새 프로젝트의 처음 값
         with open(self.prefs, "w", encoding="utf-8") as f:
             json.dump(dict(narr_mono=self.narr_mono, cast_mono=self.cast_mono, fx_on=self.fx_on, folders=self.folders,
-                           table=self.table, review=self.review, lift=self.lift, music_on=self.music_on, music_mix=self.music_mix, music_fade=self.music_fade,
+                           table=self.table, review=self.review, lift=self.lift, out_fade=self.out_fade, music_on=self.music_on, music_mix=self.music_mix, music_fade=self.music_fade,
                            music_under=self.music_under, music_folders=self.music_folders), f, ensure_ascii=False)
 
     def set_mono(self, narr=None, cast=None):
@@ -585,14 +587,21 @@ class Project:
                 c[-1]["e"], c[-1]["tight_e"] = x["e"], False
             else:
                 c.append(piece)
-        kind = {u["id"]: u["kind"] for u in self.script}
-        for i, cs in out.items():               # 작아지며 끝나는 대사가 잘리지 않게
-            for c in cs if kind[i] == "dlg" else []:
+        for cs in out.values():                 # 작아지며 끝나는 말과 숨이 잘리지 않게
+            for c in cs:
                 rec = self.recs.get(c["file"])
                 if rec and not c.get("tight_e"):
                     stop = min((r[0] for r in rec["runs"] if r[0] > c["e"] + .01), default=1e9) - .04
-                    c["tail"] = build.fade_end(self.files[c["file"]]["env"], rec["th"], c["e"], stop)
+                    c["tail"], c["room"] = build.fade_end(self.files[c["file"]]["env"], rec["th"], c["e"], stop), max(0., stop - c["e"])
         return out
+
+    def listen_clip(self, file, s, e):
+        """녹음의 한 부분. 최종 오디오처럼 여운까지 남기고 서서히 줄여서 들려준다."""
+        f, rec = self.files[file], self.recs.get(file)
+        e = min(e, s + 120)
+        stop = min((r[0] for r in rec["runs"] if r[0] > e + .01), default=1e9) - .04 if rec else 1e9
+        tail = build.fade_end(f["env"], rec["th"], e, stop) if rec else .12
+        return build._cut(audio.open_pcm(f["pcm"]), f["env"], s, e, False, False, tail=tail, out=self.out_fade, room=max(0., stop - e))[0]
 
     def pauses(self, clips):
         """줄일 쉼 목록. on=False는 원래대로 두기로 한 것"""
@@ -608,7 +617,7 @@ class Project:
         c, f = clips[p["u"]][p["n"]], self.files[p["file"]]
         cuts = [q["cut"] for q in self.pauses(clips) if (q["u"], q["n"]) == (p["u"], p["n"]) and (q["on"] or q["key"] == key)]
         return build._cut(audio.open_pcm(f["pcm"]), f["env"], c["s"], c["e"], c.get("tight_s"), c.get("tight_e"),
-                          cuts, .05 if self.fade else 0, tail=c.get("tail", .12))[0]
+                          cuts, .05 if self.fade else 0, tail=c.get("tail", .12), out=self.out_fade, room=c.get("room", 1e9))[0]
 
     def lifts(self, clips):
         """올릴 작은 문장들. on=False는 그대로 두기로 한 것"""
@@ -632,7 +641,7 @@ class Project:
             if k not in seen:
                 seen[k] = (audio.open_pcm(self.files[k]["pcm"]), self.files[k]["env"]) if isinstance(k, int) else (audio.open_pcm(k), None)
             return seen[k]
-        return *build.render(self.script, clips, self.gaps, self.sfx, get, .05 if self.fade else 0, dry=dry, body=self.body), clips
+        return *build.render(self.script, clips, self.gaps, self.sfx, get, .05 if self.fade else 0, dry=dry, body=self.body, out=self.out_fade), clips
 
     def plan(self):
         """소리를 읽지 않고 최종 오디오의 시간만 셈한다. returns 줄별 배치표, 효과음 자리"""
@@ -1029,7 +1038,7 @@ class Project:
         plan = self.plan() if self.analyzed else ([], [])
         at, clips = self.spans(plan[0]), self.clips() if self.analyzed else {}
         diary = self.diary()
-        return dict(lift=self.lift, lifts=self.lifts(clips), music=dict(on=self.music_on, mix=self.music_mix, fade=self.music_fade, under=self.music_under, folders=self.music_folders,
+        return dict(out_fade=self.out_fade, lift=self.lift, lifts=self.lifts(clips), music=dict(on=self.music_on, mix=self.music_mix, fade=self.music_fade, under=self.music_under, folders=self.music_folders,
                                 moods={k: v[0] for k, v in music.MOODS.items()},
                                 cues=[dict({k: c[k] for k in ("id", "role", "a", "b", "mood", "pick", "on")}, clear=c.get("clear", True), read=c.get("read", False), s=at[c["id"]][0], e=at[c["id"]][1],
                                            list=[os.path.basename(p) for p in c["list"]], moods=[music.MOODS[m][0] if (m := music.mood_of(os.path.dirname(p)) or next(iter(diary.get(music.key(p), {}).get("moods", [])), None)) else "" for p in c["list"]]) for c in self.cues if c["id"] in at]),

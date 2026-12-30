@@ -240,11 +240,11 @@ class H(BaseHTTPRequestHandler):
                     x = (x * 2147483000.).astype(np.int32)
                     a, b = 0, len(x)
                 else:
-                    x = audio.open_pcm(P.files[int(q["file"])]["pcm"])
-                    a = max(0, int((float(q["s"]) - .05) * audio.SR))
-                    b = min(len(x), int((float(q["e"]) + .15) * audio.SR), a + 120 * audio.SR)
+                    x = P.listen_clip(int(q["file"]), float(q["s"]), float(q["e"]))
                     if q.get("up"):                 # 올린 뒤의 크기로
-                        x, a, b = np.clip(np.asarray(x[a:b], np.float64) * 10 ** (min(12., float(q["up"])) / 20), -2147483000, 2147483000).astype(np.int32), 0, b - a
+                        x = x * 10 ** (min(12., float(q["up"])) / 20)
+                    x = (np.clip(x, -1, 1).astype(np.float64) * 2147483000).astype(np.int32)
+                    a, b = 0, len(x)
                 o = io.BytesIO()
                 with wave.open(o, "wb") as w:
                     w.setnchannels(2); w.setsampwidth(2); w.setframerate(audio.SR)
@@ -419,6 +419,9 @@ class H(BaseHTTPRequestHandler):
             return P.set_sheets(d.get("table"), d.get("review"))
         if "lift" in d:
             P.lift = min(9., max(0., float(d["lift"])))
+            P.save_prefs()
+        if "out_fade" in d:
+            P.out_fade = min(1., max(0., float(d["out_fade"])))
             P.save_prefs()
         if "raise" in d:
             (P.unlift.discard if d["on"] else P.unlift.add)(str(d["raise"]))
