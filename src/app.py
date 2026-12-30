@@ -410,8 +410,9 @@ class H(BaseHTTPRequestHandler):
                 setattr(P, k, bool(d[k]))
         if "decide" in d:                       # {열쇠: keep/fix}. 고른 것만 적고 만든 결과는 그대로 둔다
             P.decide.update({str(k): v for k, v in d["decide"].items() if v in ("keep", "fix")})
-            P.sheets()
-            return
+            if "keep" not in d or P.keep.get(int(d["keep"])) == bool(d["on"]):
+                P.sheets()
+                return                          # 소리를 넣거나 뺐으면 다시 만들어야 하므로 아래로
         if "number" in d:                       # 순번과 표는 소리를 바꾸지 않으므로 만든 결과를 버리지 않는다
             return P.set_no(int(d["number"]), d.get("no"))
         if "table" in d or "review" in d:

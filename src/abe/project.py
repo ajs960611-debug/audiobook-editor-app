@@ -1,7 +1,7 @@
 """작업 하나의 상태: 대본, 녹음, 선택, 결과."""
 import os, re, csv, json, time, shutil, hashlib, difflib, unicodedata
 import numpy as np
-from . import script as SC, audio, match, build, pause, breath, check, effects, loud, music, sheet
+from . import script as SC, audio, match, build, pause, breath, stray, check, effects, loud, music, sheet
 
 
 def base(n):
@@ -476,6 +476,9 @@ class Project:
                 self.warn.append(f"‘{f['name']}’은 지정한 인물({', '.join(f['spk'])})의 대본과 {r['rate']:.0%}만 맞습니다. "
                                  "인물 지정이나 화 번호를 확인하세요.")
         breath.settle(self.script, self.files, {fi: r for fi, r in recs.items() if self.files[fi]["spk"]}, self.takes, self.extras, self.first)
+        progress(.955, "대본에 없는 소리를 다시 듣는 중")
+        P = [dict(spk=f["spk"], pcm=audio.open_pcm(f["pcm"]), env=f["env"], th=recs.get(i, {}).get("th", 0)) for i, f in enumerate(self.files)]
+        stray.sort(self.script, P, self.takes, self.extras, SC.NARR, lambda f, s, e, v: check._hear(P[f]["pcm"], s, e, v))
         T = {u["id"]: u for u in self.script}
         for sid, ts in self.takes.items():      # 덜 읽은 문장은 어떤 말이 빠졌는지 찾아 둔다
             for t in ts if T[sid]["kind"] != "silent" else []:
@@ -488,9 +491,6 @@ class Project:
                                    lambda f: progress(.96 + .04 * f, "대본과 다르게 읽은 곳을 다시 듣는 중"))
         if low:
             self.hint(heard)
-        n = sum(x["kind"].startswith("글자로") and not x["keep"] for x in self.extras)
-        if n:
-            self.warn.append(f"글자로 인식되지 않은 소리 {n}개를 빼 두었습니다. 웃음이나 감탄사 연기일 수 있으니 ‘대본에 없음’에서 들어 보세요.")
         self.keep = {x["id"]: x["keep"] for x in self.extras}
         T = {u["id"] for u in self.script}
         self.cues = [c for c in self.cues if c["a"] in T and c["b"] in T]
@@ -566,16 +566,22 @@ class Project:
             parts, _, _ = self.picked(u["id"])
             if parts:
                 out[u["id"]] = [dict(p) for p in parts]
-        for x in sorted(self.extras, key=lambda x: -x["s"]):
+        block = [(x["file"], x["s"], x["e"]) for x in self.extras if not self.keep.get(x["id"])] \
+            + [(t["file"], t["s"], t["e"]) for ts in self.takes.values() for t in ts]
+
+        def joined(f, a, b):
+            """a~b초 사이가 조용해서 원래 이어진 소리 그대로 쓸 수 있는지"""
+            return 0 <= b - a < stray.NEAR and not any(g == f and s < b - .01 and e > a + .01 for g, s, e in block)
+        for x in sorted(self.extras, key=lambda x: -x["s"] if x["side"] == "before" else x["s"]):      # 대사에 가까운 것부터 붙인다
             if not self.keep.get(x["id"]) or x["u"] not in out:
                 continue
             c, piece = out[x["u"]], dict(file=x["file"], s=x["s"], e=x["e"])
             if x["side"] == "before":
-                if c[0]["file"] == x["file"] and 0 <= c[0]["s"] - x["e"] < 1.2:
+                if c[0]["file"] == x["file"] and joined(x["file"], x["e"], c[0]["s"]):
                     c[0]["s"], c[0]["tight_s"] = x["s"], False      # 원래 이어진 소리 그대로
                 else:
                     c.insert(0, piece)
-            elif c[-1]["file"] == x["file"] and 0 <= x["s"] - c[-1]["e"] < 1.2:
+            elif c[-1]["file"] == x["file"] and joined(x["file"], c[-1]["e"], x["s"]):
                 c[-1]["e"], c[-1]["tight_e"] = x["e"], False
             else:
                 c.append(piece)
@@ -835,6 +841,10 @@ class Project:
                 u = T[x["u"]]
                 add("중복", u, f"{x['file']}:{x['s']:.1f}", b=len(u["t"]), heard=x["text"], extra=x["id"], file=x["file"], s=x["s"], e=x["e"],
                     note="말하다 다시 시작한 부분이라 뺐습니다.")
+            elif x["u"] in T and x["kind"] in (stray.TALK, stray.LEFT, stray.ADDED):
+                u, r = T[x["u"]], rows.get(x["u"])
+                add("대화" if x["kind"] == stray.TALK else "소리", u, f"{x['file']}:{x['s']:.1f}", heard=x["text"], extra=x["id"], used=x["keep"], file=x["file"], s=x["s"], e=x["e"],
+                    t=after[u["id"]] if not r else r["s"] if x["side"] == "before" else r["e"], note=f"이 문장 {'앞' if x['side'] == 'before' else '뒤'}: {x['why']}")
         return sorted(out, key=lambda i: i["t"])
 
     # ---- 결과
@@ -939,7 +949,7 @@ class Project:
             if os.path.exists(f) and not (f == old[1] and self.table):
                 os.remove(f)
         names, issues = [], self.issues((rows, marks))
-        redo = [i for i in issues if i["do"] == "fix" and i["kind"] != "중복"]
+        redo = [i for i in issues if i["do"] == "fix" and i["kind"] in ("오독", "누락")]
         if redo:
             names.append(old[0])
             with open(old[0], "w", encoding="utf-8-sig") as o:

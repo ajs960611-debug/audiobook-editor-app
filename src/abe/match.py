@@ -205,6 +205,19 @@ def analyze(rec, units):
             q["j"] = g["j"] + q["j"]
             del merged[k]
 
+    # 한 문장 안에서 몇 초씩 떨어진 것은 다른 소리가 딸려 들어온 것이다. 나눠서, 문장답게 읽은 쪽만 그 문장으로 본다
+    parts = []
+    for g in merged:
+        js, cut = g["j"], [0]
+        cut += [k for k in range(1, len(js)) if bt[js[k]][0] - bt[js[k - 1]][1] > 4]
+        bits = [js[a:b] for a, b in zip(cut, cut[1:] + [len(js)])]
+        big = max(bits, key=len)
+        for b in bits:
+            own_it = g["u"] is not None and any(path[j] >= 0 and own[path[j]] == g["u"] for j in b) \
+                and (b is big or (len(b) >= 4 and same[b].mean() >= .8))
+            parts.append(dict(g, j=b, u=g["u"] if own_it else None))
+    merged = parts
+
     items = []
     for g in merged:
         js = g["j"]
@@ -284,6 +297,9 @@ def _place_sounds(items, units):
             continue
         p = items[k - 1] if k else None
         q = items[k + 1] if k + 1 < len(items) else None
+        if p and p["u"] is None and len(p["js"]) >= 4 and it["s"] - p["e"] < .5:        # 대본에 없는 말을 하던 중
+            k += 1
+            continue
         if q and q["u"] is not None and 0 < q["p0"] <= 6 and q["s"] - it["e"] < 1.5:
             q["s"], q["p0"], q["guess"] = it["s"], 0, True
             del items[k]
@@ -292,8 +308,8 @@ def _place_sounds(items, units):
             p["e"], p["p1"], p["guess"] = it["e"], units[p["u"]]["n"] - 1, True
             del items[k]
             continue
-        lo = p["u"] if p and p["u"] is not None else -1
-        hi = q["u"] if q and q["u"] is not None else len(units)
+        lo = next((i["u"] for i in reversed(items[:k]) if i["u"] is not None), -1)      # 사이에 다른 소리가 끼어 있어도 앞뒤 대사 사이에서만 찾는다
+        hi = next((i["u"] for i in items[k + 1:] if i["u"] is not None), len(units))
         miss = [u for u in range(lo + 1, hi) if u not in have and units[u]["n"]]
         if miss and units[miss[0]]["kind"] != "title" and units[miss[0]]["n"] <= (10 if it.get("sound") else 5) and it["e"] - it["s"] < 1.2 + .4 * units[miss[0]]["n"]:
             u = miss[0]
@@ -306,6 +322,7 @@ def _boundaries(items, runs):
     """이웃한 묶음 사이의 실제 무음에서 자르도록 시작/끝을 옮긴다 (순서를 지키는 최적 배정)."""
     if not items:
         return
+    was = [(i["s"], i["e"]) for i in items]
     if runs:
         a = [r for r in runs if r[1] > items[0]["s"]]
         items[0]["s"] = min(items[0]["s"], a[0][0]) if a and a[0][0] > items[0]["s"] - .6 else items[0]["s"]
@@ -342,6 +359,13 @@ def _boundaries(items, runs):
             m = (x["e"] + y["s"]) / 2
             x["e"] = y["s"] = m
             x["tight_e"] = y["tight_s"] = True
+    for it, (s, e) in zip(items, was):          # 말과 한참 떨어진 작은 소리까지 딸려 들어오지 않게
+        for (_, a), (b, _) in zip(runs, runs[1:]):
+            if b - a > 1.5 and it["s"] < a and b <= s + .3:
+                it["s"], it["tight_s"] = b, False
+        for (_, a), (b, _) in zip(runs[::-1][1:], runs[::-1]):
+            if b - a > 1.5 and b < it["e"] and a >= e - .3:
+                it["e"], it["tight_e"] = a, False
 
 
 def choose(ts, n, first):

@@ -3,7 +3,8 @@
 W, H, M = 595.28, 841.89, 34.                   # A4 세로, 여백
 COLS = [("번호", 28), ("시간", 54), ("종류", 38), ("인물", 66), ("대본과 들린 말", 0), ("쪽", 30), ("처리", 70)]
 COLS = [(n, w or W - 2 * M - sum(c[1] for c in COLS)) for n, w in COLS]
-COLOR = {"오독": (1., .87, .25), "중복": (.55, .77, 1.), "누락": (1., .55, .52)}
+COLOR = {"오독": (1., .87, .25), "중복": (.55, .77, 1.), "누락": (1., .55, .52), "대화": (.78, .7, 1.), "소리": (.7, .88, .68)}
+NAMES = {"대화": "엔지니어와 대화", "소리": "확인할 소리"}
 
 
 def write(path, title, issues):
@@ -40,7 +41,9 @@ def write(path, title, issues):
             more = " ".join(x for x in (i["note"], f"들린 말: “{i['heard']}”" if i["heard"] else "") if x)
             if more:
                 body.append(("\n" + more, 8.5, False, gray, None))
-            do = {"keep": "그대로 두기", "fix": "고치기 (직접 고름)" if i["kind"] == "중복" else "고치기 (다시 녹음)"}.get(i["do"], "아직 안 고름")
+            own = i["kind"] in NAMES
+            used = own and i["used"]
+            do = {"keep": "그대로 두기 " + ("(넣음)" if used else "(뺌)"), "fix": "빼기" if used else "결과에 넣기"}.get(i["do"], "넣음" if used else "뺌") if own else {"keep": "그대로 두기", "fix": "고치기 (직접 고름)" if i["kind"] == "중복" else "고치기 (다시 녹음)"}.get(i["do"], "아직 안 고름")
             one = lambda t, bold=False, bg=None: rich((t, 9.5, bold, ink, bg))
             return [one(str(n)), one(f"{int(i['t'] // 60)}분 {int(i['t'] % 60)}초", True), one(f" {i['kind']} ", True, bg), one(i["spk"]),
                     rich(*[x for x in body if x[0]]), one(str(i["page"])), one(do, i["do"] == "fix")]
@@ -74,8 +77,10 @@ def write(path, title, issues):
             if page[0] == 1:
                 box(rich((title, 17, True, ink, None)), M, y, W - 2 * M, 26)
                 bits = []
-                for k in ("오독", "누락", "중복"):
-                    bits += [(f" {k} ", 10, True, ink, color(k)), (f" {sum(i['kind'] == k for i in issues)}곳     ", 10, False, ink, None)]
+                for k in COLOR:
+                    if k in NAMES and not any(i["kind"] == k for i in issues):
+                        continue
+                    bits += [(f" {NAMES.get(k, k)} ", 10, True, ink, color(k)), (f" {sum(i['kind'] == k for i in issues)}곳     ", 10, False, ink, None)]
                 box(rich(*bits), M, y + 28, W - 2 * M, 18)
                 box(rich(("시간은 최종 오디오 기준입니다. 자동으로 들은 것이라 틀릴 수 있으니 들어 보고 확인해 주세요.", 8.5, False, gray, None)), M, y + 46, W - 2 * M, 16)
                 y += 70

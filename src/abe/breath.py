@@ -4,6 +4,7 @@ import bisect
 import numpy as np
 from .audio import FR
 from .match import norm, choose
+from .stray import meaning
 
 SHORT = 10                                      # 이보다 긴 대사는 글자로 찾은 것만 믿는다
 
@@ -43,11 +44,15 @@ def _sounds(env, th, used, words):
             runs[-1][1] = int(b)
         else:
             runs.append([int(a), int(b)])
-    out = []
+    out, talk = [], -1e9
     for a, b in runs:
         near = bool(block[b:b + int(.3 * FR)].any())        # 바로 다음 말을 위해 들이쉰 숨은 호흡 연기가 아니다
-        said = len(norm("".join(w["w"] for w in words if w["s"] < b / FR and w["e"] > a / FR)))
-        if b - a < (.5 if near else .15) * FR or env[a:b].max() < low + 10 or said > 4:
+        said = norm("".join(w["w"] for w in words if w["s"] < b / FR and w["e"] > a / FR))
+        said = 9 if len(said) >= 3 and meaning(said) else len(said)       # 엔지니어에게 한 말은 대사 자리에 넣지 않는다
+        if said > 4 or a - talk < .5 * FR:      # 대본에 없는 말과 그 말의 뒷부분
+            talk = b
+            continue
+        if b - a < (.5 if near else .15) * FR or env[a:b].max() < low + 10:
             continue
         out.append((a / FR, b / FR, bool((env[a:b] > th).sum() > .1 * FR), b >= len(env) or bool(block[b])))
     return out
@@ -61,7 +66,7 @@ def _share(ps, k, talk):
             gs[-1].append(p)
         else:
             gs.append([p])
-    size = lambda g: sum(p[1] - p[0] for p in g)
+    size = lambda g: (any(p[2] for p in g), sum(p[1] - p[0] for p in g))      # 다른 사람 말이 새어 든 작은 소리보다 또렷한 소리가 먼저다
     if len(gs) > k:
         gs = sorted(sorted(gs, key=size)[-k:])
     if len(gs) < k:                             # 여운으로 이어진 소리는 말소리 사이의 틈에서도 나눈다
@@ -126,7 +131,8 @@ def settle(script, files, recs, takes, extras, first=False):
             s, e, old = g[0][0], g[-1][1], takes.get(u["id"])
             if u["kind"] == "dlg":
                 if old and old[0]["file"] == f and old[0]["s"] < e and old[0]["e"] > s:
-                    new[u["id"]] = old[0]       # 이미 제자리에 있던 어림
+                    rs = [r for r in recs[f]["runs"] if r[1] > s and r[0] < e]     # 이미 제자리에 있던 어림. 이어진 앞뒤 소리까지 넣는다
+                    new[u["id"]] = dict(old[0], s=min([old[0]["s"]] + [r[0] for r in rs]), e=max([old[0]["e"]] + [r[1] for r in rs]))
                     continue
                 rs = [r for r in recs[f]["runs"] if r[1] > s and r[0] < e]
                 s, e = (max(s, rs[0][0]), min(e, rs[-1][1])) if rs else (s, e)

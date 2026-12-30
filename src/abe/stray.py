@@ -1,0 +1,96 @@
+"""대본의 문장과 짝을 짓지 못한 소리 정리. 연기로 보이면 제 대사에 붙이고, 엔지니어에게 한 말로 보이면 무슨 말인지 짐작해 알려 준다."""
+import re
+import numpy as np
+from .audio import SR, FR
+from .match import norm, sim
+
+NEAR = 2.5                                      # 제 대사에서 이만큼(초) 안에 난 소리는 그 대사의 연기로 본다
+TALK, LEFT, ADDED, PLAY, SLOT = "엔지니어에게 한 말로 보임", "뺀 소리", "대본에 없지만 넣은 말", "대사에 붙은 소리", "효과음 글자를 읽은 소리"
+FAINT = "아주 작은 소리"                        # 헤드폰이나 옆 마이크로 새어 든 소리
+# 위에서부터 먼저 맞는 것으로 본다. 글자는 띄어쓰기를 뺀 것
+SAYS = [(re.compile(p), w) for p, w in (
+    (r"다시(할|한|읽|갈|가|해|들|하|부탁)|^(아|네|예|어|음)*다시(요|네)?$|한번(만)?더|처음부터|틀렸|틀린|죄송|미안합|실수|씹[혔었]|꼬였|잘못(읽|했|봤)", "틀렸거나 마음에 들지 않아 다시 읽겠다는 말"),
+    (r"(맞나|맞아|맞죠|맞습니까|인가|일까|될까|할까|갈까|되나|하나|읽나|거죠|건가|건데|괜찮나|괜찮아|어때|들리)요?$|맞습니까|어떻게(할|읽|해|하)|뭐라고(하|읽|해|요)|이거(어떻게|뭐|맞)|발음|오타|대본", "읽는 법이나 연기, 대본에 대해 묻는 말"),
+    (r"잠깐만|잠시만|물(좀|한)|쉬었다|목이", "잠깐 멈추자는 말"),
+    (r"(갈|할|읽을|시작할|이어갈)게요|가겠습니다|시작하겠|읽겠습니다|이어서(갈|할|가|하)|여기(서)?부터", "이제 읽기 시작하겠다는 말"),
+    (r"^(아|어|음)*(네|넵|넹|예|옙|알겠습니다|알겠어요|오케이|좋아요|좋습니다|괜찮습니다|괜찮아요|감사합니다|수고하셨습니다)+$", "엔지니어의 말에 대답한 말"))]
+
+
+def meaning(text):
+    t = norm(text)
+    return next((w for p, w in SAYS if p.search(t)), "") if t else ""
+
+
+def voiced(pcm, s, e):
+    """목소리로 낸 소리의 비율 0~1. 숨소리는 인식기가 '예'처럼 엉뚱하게 적기도 해서 가려야 한다."""
+    y = np.asarray(pcm[int(s * SR):int(e * SR)], np.float32).mean(1)[::4] / 2147483648
+    n, sr, r = 440, SR // 4, []
+    for i in range(0, len(y) - 2 * n, 110):
+        w = y[i:i + 2 * n] - y[i:i + 2 * n].mean()
+        p = float((w ** 2).mean())
+        if p > 1e-9:
+            c = np.fft.irfft(np.abs(np.fft.rfft(w, 4096)) ** 2)[:n]
+            r.append((10 * np.log10(p), float(c[sr // 400:sr // 70].max() / c[0])))
+    top = max((a for a, _ in r), default=0)
+    r = [b for a, b in r if a > top - 20]
+    return float(np.mean(np.array(r) > .6)) if r else 0.
+
+
+def sort(script, files, takes, extras, narr, hear):
+    """extras의 kind, keep, u, side, why를 고쳐 쓴다. files: [dict(spk, pcm, env, th)], hear(파일, 시작, 끝, 빠르기) -> 글자"""
+    at = {u["id"]: k for k, u in enumerate(script)}
+    for fi in {x["file"] for x in extras}:
+        f = files[fi]
+        lines = sorted((t["s"], t["e"], i) for i, ts in takes.items() for t in ts if t["file"] == fi)
+        mine = sorted((x for x in extras if x["file"] == fi), key=lambda x: x["s"])
+        for x in mine:
+            if x["like"] is not None:           # 말하다 다시 시작한 곳
+                continue
+            s, e = x["s"], x["e"]
+            p, q = max((l for l in lines if l[0] < s), default=None), min((l for l in lines if l[0] >= s), default=None)
+            dp, dq = s - p[1] if p else 99., q[0] - e if q else 99.
+            for o in mine:                      # 이미 붙인 소리에 이어진 소리는 거기서부터 잰다
+                if o is not x and o["keep"] and "why" in o and o["side"] == "after" and p and o["u"] == p[2] and 0 <= s - o["e"] < dp:
+                    dp = s - o["e"]
+            x["why"] = ""
+            if not p and not q:
+                x["keep"] = False
+                continue
+            if max(f["env"][int(s * FR):int(e * FR) + 1], default=-99.) < f["th"] + 6:
+                x.update(kind=FAINT, keep=False)
+                continue
+            side = "before" if q and dq <= dp else "after"
+            x["u"], x["side"] = (q if side == "before" else p)[2], side
+            near, t = min(dp, dq), norm(x["text"])
+            if narr in f["spk"] and p and q and len(t) <= 6:
+                lo, hi = sorted((at[p[2]], at[q[2]]))
+                w = next((u["t"] for u in script[lo + 1:hi] if u["kind"] == "sfx"), None)
+                if w:
+                    x.update(kind=SLOT, keep=False, why=f"대본의 효과음 글자 “{w}” 자리에서 난 소리입니다. 그 자리에는 효과음을 넣습니다.")
+                    continue
+            said = [x["text"]] + [hear(fi, s, e, v) for v in (1., .92, 1.08)] if t else []
+            means = [m for m in map(meaning, said) if m]
+            mean = max(set(means), key=means.count) if len(means) >= 2 else ""
+            if t and len(t) <= 2 and voiced(f["pcm"], s, e) < .3:
+                mean = t = ""                   # 숨소리를 글자로 잘못 적은 것
+            again = ""
+            if q and (mean or len(t) >= 4):     # 바로 뒤에 앞에서 읽은 문장을 또 읽었으면 그 이야기였을 것이다
+                b = [l for l in lines if l[2] == q[2] and l[0] < s]
+                again = f" 바로 뒤에 “{script[at[q[2]]]['t'][:20]}”을(를) 다시 읽었습니다." if b else ""
+            if mean and (near >= .6 or len(t) >= 4):
+                x["text"] = next(h.strip() for h in said[1:] + said[:1] if meaning(h) == mean)      # 앞 문장의 말끝이 섞이지 않게 이 소리만 들은 글로
+                x.update(kind=TALK, keep=False, why=f"{mean}로 보여 뺐습니다.{again}")
+            elif len(t) >= 4:
+                like = max((sim(t, norm(script[k]["t"])) for l in (p, q) if l for k in range(max(0, at[l[2]] - 1), min(len(script), at[l[2]] + 2)) if norm(script[k]["t"])), default=0)
+                if like >= .55:
+                    x.update(kind="중복(말하다 다시 시작)", like=x["u"], keep=False)
+                elif near >= 1.:
+                    x.update(kind=TALK, keep=False, why="대본에 없는 말이고 대사와도 떨어져 있어, 엔지니어와 주고받은 말로 보고 뺐습니다. 무슨 뜻인지는 확실하지 않습니다." + again)
+                else:
+                    x.update(kind=ADDED, keep=True, why="대본에 없지만 대사에 바로 붙어 있어 연기로 보고 넣었습니다.")
+            elif narr in f["spk"] and not t:
+                x.update(kind=LEFT, keep=False, why="글자로 들리지 않는 소리라 뺐습니다. 나레이션의 숨이나 잡음일 수 있습니다.")
+            elif near < NEAR:
+                x.update(kind=PLAY, keep=True, why="")
+            else:
+                x.update(kind=LEFT, keep=False, why=f"가장 가까운 자기 대사와 {near:.0f}초 떨어져 있어 어느 대사의 것인지 알 수 없어 뺐습니다. 대사나 호흡 연기일 수 있습니다.")
