@@ -1,5 +1,5 @@
 """작업 하나의 상태: 대본, 녹음, 선택, 결과."""
-import os, re, csv, json, time, shutil, hashlib, difflib, unicodedata
+import os, re, csv, json, time, wave, shutil, hashlib, difflib, unicodedata
 import numpy as np
 from . import script as SC, audio, match, build, pause, breath, stray, check, effects, loud, music, sheet
 
@@ -175,6 +175,7 @@ class Project:
     def reset(self):
         self.takes, self.extras, self.warn, self.chosen, self.keep = {}, [], [], {}, {}
         self.analyzed, self.result = False, None
+        self.along = {}                         # {따로 찾지 못한 문장: 그 말까지 이어 읽은 앞 문장}
         self.wrong = {}                         # {(문장, 테이크 번호): 다르게 읽은 곳들}
         self.unlift = set()                      # 올리지 않기로 한 문장
         self.recs, self.uncut = {}, set()       # 들은 내용, 줄이지 않기로 한 쉼
@@ -482,6 +483,7 @@ class Project:
         P = [dict(spk=f["spk"], pcm=audio.open_pcm(f["pcm"]), env=f["env"], th=recs.get(i, {}).get("th", 0), runs=recs.get(i, {}).get("runs", [])) for i, f in enumerate(self.files)]
         hear = lambda f, s, e, v: check._hear(P[f]["pcm"], s, e, v)
         stray.found(self.script, P, self.takes, self.extras, hear)
+        self.along = stray.along(self.script, P, self.takes, hear)
         stray.sort(self.script, P, self.takes, self.extras, SC.NARR, hear)
         T = {u["id"]: u for u in self.script}
         for sid, ts in self.takes.items():      # 덜 읽은 문장은 어떤 말이 빠졌는지 찾아 둔다
@@ -695,6 +697,39 @@ class Project:
         """소리를 읽지 않고 최종 오디오의 시간만 셈한다. returns 줄별 배치표, 효과음 자리"""
         return self.place(dry=True)[2:4] if self.clips() else ([], [])
 
+    # ---- 만들기 전에 마스터 들어 보기
+    def draft(self, full):
+        """지금 고른 대로의 마스터를 가리키는 열쇠. 소리가 달라질 만한 것이 바뀌면 열쇠도 바뀐다. full: place(dry=True)"""
+        tunes = [c for c in self.cues if c["on"]] if self.music_on and self.music_mix else []
+        return hashlib.sha1(repr((full[2:], sorted(self.sfx.items()), self.fade, self.out_fade, [f["pcm"] for f in self.files],
+                                  tunes, self.music_under, self.music_fade)).encode("utf-8", "surrogateescape")).hexdigest()[:16]
+
+    def preview(self, key=None):
+        """마스터를 들어 볼 WAV로 만들어 둔다. 결과 폴더에는 넣지 않는다. returns 파일 위치"""
+        at = lambda k: os.path.join(self.work, "files", f"미리듣기_{k}.wav")
+        if key and re.fullmatch(r"[0-9a-f]{16}", key) and os.path.exists(at(key)):
+            return at(key)
+        path = at(self.draft(self.place(dry=True)))
+        if not os.path.exists(path):
+            place, n, rows, _, clips = self.place()
+            tunes = self.sing(rows, clips) if self.music_mix else []
+            if tunes:
+                n = max(n, max(a + len(y) for a, y, _ in tunes) + int(music.SPARE * audio.SR))
+            y = build.mix(place + tunes, n)
+            del place, tunes
+            y *= 32767 * min(1., .98 / max(1e-6, float(np.abs(y).max())))
+            for f in os.listdir(os.path.dirname(path)):
+                if f.startswith("미리듣기_") or unicodedata.normalize("NFC", f).startswith("미리듣기_"):
+                    try:
+                        os.remove(os.path.join(os.path.dirname(path), f))
+                    except OSError:             # 아직 듣고 있는 파일
+                        pass
+            with wave.open(path + ".tmp", "wb") as w:
+                w.setnchannels(2); w.setsampwidth(2); w.setframerate(audio.SR)
+                w.writeframes(y.astype(np.int16).tobytes())
+            os.replace(path + ".tmp", path)
+        return path
+
     # ---- 음악
     def suggest(self, progress=lambda f, m: None, again=False):
         """오프닝과 엔딩은 넣고, 중간 음악은 자리와 곡만 제안한다. 이미 만들어 둔 것이 있으면 그대로 둔다."""
@@ -880,6 +915,8 @@ class Project:
                 continue
             ts = self.takes.get(u["id"], [])
             parts, note, c = self.picked(u["id"])
+            if not ts and u["id"] in self.along:
+                continue
             if not ts:
                 add("누락", u, "없음", a=0, b=len(u["t"]), note="“……” 자리의 호흡을 녹음에서 찾지 못했습니다." if u["kind"] == "silent" else "녹음에서 이 문장을 찾지 못했습니다.")
                 continue
@@ -1060,7 +1097,7 @@ class Project:
             ts = self.takes.get(u["id"], [])
             st = note
             if self.analyzed and u["kind"] in ("narr", "dlg", "title", "silent") and not ts:
-                st = "호흡 없음" if u["kind"] == "silent" else "녹음 없음"
+                st = "호흡 없음" if u["kind"] == "silent" else "앞 문장에 이어 읽음" if u["id"] in self.along else "녹음 없음"
             elif u["kind"] == "silent" and parts:
                 st = "호흡"
             elif len(ts) > 1 and not st:
@@ -1085,10 +1122,12 @@ class Project:
         fresh = [s for s in dict.fromkeys(base(s) for s in self.speakers() if s != "?")
                  if set(self.cast.get(s, {}).get("eps", [])) <= {self.ep}] \
             if any(set(c["eps"]) - {self.ep} for c in self.cast.values()) else []
-        plan = self.plan() if self.analyzed else ([], [])
+        full = self.place(dry=True) if self.analyzed and self.clips() else None
+        plan = full[2:4] if full else ([], [])
         at, clips = self.spans(plan[0]), self.clips() if self.analyzed else {}
         diary = self.diary()
-        return dict(out_fade=self.out_fade, lift=self.lift, lifts=self.lifts(clips), music=dict(on=self.music_on, mix=self.music_mix, fade=self.music_fade, under=self.music_under, folders=self.music_folders,
+        return dict(master=full and dict(k=self.draft(full), dur=full[1] / audio.SR, at=[[r["id"], round(r["s"], 2), round(r["e"], 2)] for r in plan[0] if r["type"] != "효과음"]),
+                    out_fade=self.out_fade, lift=self.lift, lifts=self.lifts(clips), music=dict(on=self.music_on, mix=self.music_mix, fade=self.music_fade, under=self.music_under, folders=self.music_folders,
                                 moods={k: v[0] for k, v in music.MOODS.items()},
                                 cues=[dict({k: c[k] for k in ("id", "role", "a", "b", "mood", "pick", "on")}, clear=c.get("clear", True), read=c.get("read", False), s=at[c["id"]][0], e=at[c["id"]][1],
                                            list=[os.path.basename(p) for p in c["list"]], moods=[music.MOODS[m][0] if (m := music.mood_of(os.path.dirname(p)) or next(iter(diary.get(music.key(p), {}).get("moods", [])), None)) else "" for p in c["list"]]) for c in self.cues if c["id"] in at]),

@@ -282,6 +282,10 @@ class H(BaseHTTPRequestHandler):
                         TUNES[u.query] = x
                     x = TUNES[u.query]
                 return self.send_part(io.BytesIO(x), len(x), "wav", "음악.wav", True)
+            if u.path == "/master":                 # 트랙을 만들기 전에 듣는 마스터
+                with TUNING:
+                    f = P.preview(q.get("k"))
+                return self.send_file(f, "마스터.wav", True)
             if u.path == "/download":
                 n = q["f"]
                 if not P.result or n not in P.result["files"] + P.result["tracks"]:

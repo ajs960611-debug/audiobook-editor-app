@@ -2,6 +2,7 @@
 import re
 import numpy as np
 from .audio import SR, FR
+from .check import sounds
 from .match import norm, sim
 
 NEAR = 2.5                                      # 제 대사에서 이만큼(초) 안에 난 소리는 그 대사의 연기로 본다
@@ -47,7 +48,7 @@ def found(script, files, takes, extras, hear):
     at = {u["id"]: k for k, u in enumerate(script)}
     for u in script:
         want = norm(u["t"])
-        if takes.get(u["id"]) or u["kind"] not in ("narr", "dlg") or not want:
+        if takes.get(u["id"]) or u["kind"] not in ("narr", "dlg", "title") or not want:
             continue
         best = None
         for fi, f in enumerate(files):
@@ -83,9 +84,26 @@ def found(script, files, takes, extras, hear):
         x["id"] = k
 
 
+def along(script, files, takes, hear):
+    """녹음에 따로 없는 짧은 말 가운데, 앞 문장에 붙여 쉬지 않고 읽은 것. returns {문장: 앞 문장}"""
+    say, out = lambda t: "".join(s for s, _ in sounds(t)), {}
+    for p, u in zip(script, script[1:]):
+        want = say(u["t"])
+        if takes.get(u["id"]) or u["kind"] not in ("narr", "dlg") or (p["u"], p["spk"]) != (u["u"], u["spk"]) or not 4 <= len(want) <= 14 or say(p["t"]).endswith(want):
+            continue
+        for t in takes.get(p["id"], []):
+            e = max((b for a, b in files[t["file"]]["runs"] if a < t["e"] and b > t["s"] and b - a >= .15), default=t["e"])       # 뒤에 떨어진 잡음은 빼고 듣는다
+            e = min(e, t["e"])
+            if sum(say(hear(t["file"], s, e, v)).endswith(want) for s in (t["s"], max(t["s"], e - .5 - .15 * len(want) / 2)) for v in (1., .92, 1.08)) >= 2:
+                out[u["id"]] = p["id"]
+                break
+    return out
+
+
 def sort(script, files, takes, extras, narr, hear):
     """extras의 kind, keep, u, side, why를 고쳐 쓴다. files: [dict(spk, pcm, env, th)], hear(파일, 시작, 끝, 빠르기) -> 글자"""
     at = {u["id"]: k for k, u in enumerate(script)}
+    ep = next((int(m[1]) for u in script if u["kind"] == "title" and (m := re.match(r"(\d+)", u["t"]))), None)
     for fi in {x["file"] for x in extras}:
         f = files[fi]
         lines = sorted((t["s"], t["e"], i) for i, ts in takes.items() for t in ts if t["file"] == fi)
@@ -116,6 +134,12 @@ def sort(script, files, takes, extras, narr, hear):
                     x.update(kind=SLOT, keep=False, why=f"대본의 효과음 글자 “{w}” 자리에서 난 소리입니다. 그 자리에는 효과음을 넣습니다.")
                     continue
             said = [x["text"]] + [hear(fi, s, e, v) for v in (1., .92, 1.08)] if t else []
+            if ep and sum(any(abs(int(n) - ep) <= 1 for n in re.findall(r"\d{2,}", h)) for h in said) >= 2:
+                x.update(kind=TALK, keep=False, why="화 번호를 말한 소리로 보여 뺐습니다.")
+                for o in mine:                  # 번호를 말하기 직전에 목을 가다듬은 소리
+                    if o["e"] <= s and p and o["s"] >= p[1] and s - o["e"] < 1.5 and o["keep"] and not norm(o["text"]):
+                        o.update(kind=LEFT, keep=False, why="화 번호를 말하기 바로 전에 난 소리라 뺐습니다.")
+                continue
             means = [m for m in map(meaning, said) if m]
             mean = max(set(means), key=means.count) if len(means) >= 2 else ""
             if t and len(t) <= 2 and voiced(f["pcm"], s, e) < .3:

@@ -136,7 +136,7 @@ def _notes(pg):
                     n["names"].append(dict(y=a["top"] + 9, t=_label(t), x0=a["x0"], x1=a["x1"]))
             else:                               # 본문을 덮은 수정문
                 n["boxes"].append(dict(x0=a["x0"], x1=a["x1"], top=a["top"] + 2, bottom=a["bottom"] - 2))
-                n["fixes"].append(dict(y=(a["top"] + a["bottom"]) / 2, x0=a["x0"], x1=a["x1"],
+                n["fixes"].append(dict(y=(a["top"] + a["bottom"]) / 2, x0=a["x0"], x1=a["x1"], tall=a["bottom"] - a["top"] > 40,
                                        t=re.sub(r"\s+", " ", t).strip()))
         elif kind == "Line" and a["x1"] - a["x0"] > 430:
             seen = True
@@ -190,6 +190,11 @@ def _page_units(pg, pn, cur):
             if r["x0"] - 1 <= x <= r["x1"] + 1 and r["top"] - 1 <= y <= r["bottom"] + 1:
                 return q
 
+    home = {}                                   # 수정문이 들어갈 줄. 여러 줄을 덮은 상자의 가운데는 줄과 줄 사이에 놓이기도 한다
+    for f in fixes:
+        near = min(rows, key=lambda r: abs(r[0] - f["y"]), default=None)
+        if near and abs(near[0] - f["y"]) < 16:
+            home.setdefault(near[0], []).append(f)
     for y, cs in rows:
         cs.sort(key=lambda c: c["x0"])
         raw = "".join(c["text"] for c in cs)
@@ -204,9 +209,8 @@ def _page_units(pg, pn, cur):
             if any(l["x0"] - 1 <= x <= l["x1"] + 1 and abs(l["top"] - y) < 5.5 for l in strikes):
                 continue
             items.append((c["x0"], c["text"], color(x, y)))
-        for f in fixes:
-            if abs(f["y"] - y) < 13 and min(rows, key=lambda r: abs(r[0] - f["y"]))[0] == y:
-                items.append((f["x0"], " " + f["t"] + " ", color(f["x0"] + 2, y)))
+        for f in home.get(y, []):
+            items.append((f["x0"], " " + f["t"] + " ", color(f["x0"] + 2, y)))
         items.sort(key=lambda t: t[0])
         if any(y - 28 < b < y for b in breaks):
             units.append(dict(brk=True, page=pn))
@@ -222,7 +226,7 @@ def _page_units(pg, pn, cur):
         if near:
             ks = [k for _, k in runs if k]
             cur[str(ks[0]) if ks else "None"] = near[0]["t"].strip()
-        full = max(c["x1"] for c in cs) > 498
+        full = max(c["x1"] for c in cs) > 498 and not any(f.get("tall") for f in home.get(y, []))
         for t, k in runs:
             tail = " " if t.endswith(" ") else ""
             t = re.sub(r"\s+", " ", t).strip()
@@ -266,6 +270,8 @@ def parse(book, ep):
         paras.append(dict(u, dlg=bool(dlg), brk=brk))
         brk = False
     for i, p in enumerate(paras):
+        if p["dlg"] and not p["spk"] and p["k"] == "None" and p["t"][0] == "-":
+            p["dlg"] = False                    # 색도 이름표도 없는 '-' 문장은 나레이션이 읽는다
         if p["dlg"] and not p["spk"]:
             p["spk"] = next((q["spk"] for q in paras[i:] if q["dlg"] and q["k"] == p["k"] and q["spk"]), "?")
     out = [dict(id=0, u=-1, kind="title", spk=NARR, t=f"{ep}화", page=a + 1, brk=False)]

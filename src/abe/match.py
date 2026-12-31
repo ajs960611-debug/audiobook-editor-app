@@ -132,11 +132,17 @@ def analyze(rec, units):
                 A.append(c); own.append(ui); pos.append(k); k += 1
         u["n"] = k
     B, bw, bt = [], [], []
-    for wi, w in enumerate(words):
-        t = norm(w["w"])
+    wi = 0
+    while wi < len(words):
+        w, to = words[wi], wi + 1
+        if w["w"].strip(" ▁").isdigit():        # 숫자는 '1 5 0'처럼 한 자씩 적힌다. 묶어서 읽어야 '백오십'이 된다
+            while to < len(words) and words[to]["w"].isdigit() and words[to].get("c") == w.get("c"):
+                to += 1
+        t = norm("".join(x["w"] for x in words[wi:to]))
         for q, c in enumerate(t):
-            d = (w["e"] - w["s"]) / len(t)
-            B.append(c); bw.append(wi); bt.append((w["s"] + q * d, w["s"] + (q + 1) * d))
+            d = (words[to - 1]["e"] - w["s"]) / len(t)
+            B.append(c); bw.append(range(wi, to)); bt.append((w["s"] + q * d, w["s"] + (q + 1) * d))
+        wi = to
     JA, JB = jamo("".join(A)), jamo("".join(B))
     path = viterbi(JA, JB, sent, ws)
     same = np.array([float(((JA[p] == JB[j]) * W).sum()) if p >= 0 else 0 for j, p in enumerate(path)])
@@ -223,7 +229,7 @@ def analyze(rec, units):
     for g in merged:
         js = g["j"]
         it = dict(u=g["u"], s=bt[js[0]][0], e=bt[js[-1]][1], js=js,
-                  text=_text(words, sorted({bw[j] for j in js})))
+                  text=_text(words, sorted({i for j in js for i in bw[j]})))
         if g["u"] is not None:
             ps = [pos[path[j]] for j in js if path[j] >= 0 and own[path[j]] == g["u"]]
             it.update(p0=min(ps), p1=max(ps), score=float(same[js].mean()))
